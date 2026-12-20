@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-20
+
 ### Added
 
 - `baseline` 子命令 + `[gate] baseline` 门禁：债务基线（每个键只许降，只装债务不装规模，
@@ -39,5 +41,6 @@
 - 首个版本：`jsdoc2ts` 库（三条冻结检查 / L0–L3 槽定型 / R19′·R27′·R30′ 债务账本 / L4 投影 /
   R42′ 错误侧四件）+ `cargo-jsdoc2ts` 子命令（`analyze` / `report` / `apply` / `check` / `build`）。
 
-[Unreleased]: https://github.com/jonathan197608/jsdoc2ts/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/jonathan197608/jsdoc2ts/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/jonathan197608/jsdoc2ts/releases/tag/v0.1.2
 [0.1.1]: https://github.com/jonathan197608/jsdoc2ts/releases/tag/v0.1.1

@@ -32,7 +32,7 @@ impl Case {
         fs::write(
             &p,
             format!(
-                "[tool]\nversion = \"0.1.1\"\n\n[corpus]\nroot = \"corpus\"\n\n\
+                "[tool]\nversion = \"0.1.2\"\n\n[corpus]\nroot = \"corpus\"\n\n\
                  [[entry]]\npath = \"routes\"\nkind = \"route\"\n\n\
                  [gate]\nmode = \"strict\"\nbaseline = \"{baseline}\"\n"
             ),

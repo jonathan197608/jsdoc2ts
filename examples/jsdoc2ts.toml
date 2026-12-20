@@ -6,7 +6,7 @@
 #   cargo jsdoc2ts check   --config examples/jsdoc2ts.toml
 
 [tool]
-version = "0.1.1"
+version = "0.1.2"
 
 [corpus]
 # 纯 JS 语料根，相对本配置文件所在目录

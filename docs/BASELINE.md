@@ -16,7 +16,7 @@
 ```json
 {
   "schema": 1,
-  "tool_version": "0.1.1",
+  "tool_version": "0.1.2",
   "corpus_rev": "3f9c1ab…",
   "metrics": {
     "debt.rows": 545,
