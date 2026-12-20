@@ -192,6 +192,10 @@ R44′  签名未知的可调用值 → `(...args: any[]) => any`
 
 R45′  函数体既有全形状 `return {...}` 又有空字面量 `return {}` → `Partial<{...}>`
       同一函数的两个 return 站点互相否证时，取两者的公共下界，而不是拿全形状去驳早退分支。
+
+R46′  `@property {T|undefined} k` 与 `@property {T} [k]` → `k?: T`
+      语料用 `|undefined` 表达"字段可能缺席"；落成必填的 `k: T | null` 会把每个
+      "只构造部分字段"的调用点判成 TS2740，而缺席语义本来就该由 `?` 表达。
 ```
 
 **为什么 `() => any` 是错的**：它断言"零参数"。语料 `js/util.js` 的 `verifyFuncTemplate(callback, req)` 把回调参数写成 `{Function}`，真实调用是 `verifyFuncTemplate(verify, req)`，`verify` 有形参——`() => any` 于是把每个回调都判成 `TS2345`。`(...args: any[]) => any` 只声明"可被任意参数调用、返回未知"，与 JSDoc 信息量严格相等。
@@ -199,6 +203,8 @@ R45′  函数体既有全形状 `return {...}` 又有空字面量 `return {}` �
 **为什么早退要 `Partial`**：`getGeoInfo` 这类函数在"接口返回空"时 `return {}`，正常路径返回 7 字段对象。join 后如果发成"7 字段必填"，工具就在用自己的一条分支证据去否证另一条分支证据（`TS2740`）。`Partial<{...}>` 表达的是"这些字段可能缺席"，读取端仍需对每个字段取用前判空——**方向与 R11（可空）一致，不是放宽**。
 
 两条规则的判据都可从单文件 AST 直接得到（`Function` 字面量 / `ObjectExpression` 空 `properties`），无跨文件依赖、无猜测成分，因此不进 `undetermined`、不计入 R30′ 债务。
+
+**R46′ 的判据只有 JSDoc 文本本身**：`@property` 的类型原文里出现 `undefined` 联合臂（或不带类型的 `[k]` 方括号名）。`{string|null}` 仍是必填的 `k: string | null`——`null` 是"有值的空"，`undefined` 才是"没这个键"，两者不合并。语料实测该族误报 TS2740 73 → 22（余 16 处是 `Order` 这类"声明全形状、函数体 `|| {}` 兜底"的真实契约冲突，属语料侧待定）。
 
 ## 4. 类型格
 

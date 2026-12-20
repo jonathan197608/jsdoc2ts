@@ -560,7 +560,13 @@ fn render_types_dts(
                         (k.as_str(), false)
                     };
                     let vt = sanitize(v, &tnames, &none);
-                    insert_dotted(&mut tree, key, opt, vt.render());
+                    // 可选属性的 `|undefined` 已由 `?` 表达，再叠一个 `| null` / `| undefined` 只是噪音。
+                    let rendered = if opt {
+                        render_optional(&vt)
+                    } else {
+                        vt.render()
+                    };
+                    insert_dotted(&mut tree, key, opt, rendered);
                 }
                 let _ = writeln!(s, "declare interface {name} {{");
                 render_nodes(&mut s, &tree, 1);
@@ -579,6 +585,27 @@ fn render_types_dts(
         }
     }
     s
+}
+
+/// 可选属性的类型渲染：`?` 已经表达了"可能缺席"，把 `undefined` 臂去掉，`Opt` 拆一层。
+fn render_optional(t: &crate::ty::Ty) -> String {
+    use crate::ty::Ty;
+    match t {
+        Ty::Opt(inner) => inner.render(),
+        Ty::Union(xs) => {
+            let kept: Vec<String> = xs
+                .iter()
+                .filter(|x| !matches!(x, Ty::Undefined))
+                .map(|x| x.render())
+                .collect();
+            if kept.is_empty() {
+                "any".to_string()
+            } else {
+                kept.join(" | ")
+            }
+        }
+        other => other.render(),
+    }
 }
 
 /// `_types.d.ts` 里一个键节点：叶子带类型，分支是嵌套对象。
@@ -865,5 +892,31 @@ mod tests {
         let mut out = String::new();
         render_nodes(&mut out, &tree, 1);
         assert!(out.contains("\"订单-编码\": string;"), "{out}");
+    }
+
+    #[test]
+    fn undefined_union_property_is_optional() {
+        // `@property {string|undefined} task_center_user_pk` 是"字段可能缺席"的语料主写法，
+        // 落成 `task_center_user_pk?: string`——而不是必填的 `string | null`。
+        let src = "/**\n\
+                   * @typedef CancelExtra\n\
+                   * @type {object}\n\
+                   * @property {string} cancel_reason\n\
+                   * @property {string|undefined} task_center_user_pk\n\
+                   * @property {string} [acc_name]\n\
+                   */\n\
+                   function f() {}\n";
+        let docs = crate::jsdoc::scan(src);
+        let mut typedefs: BTreeMap<String, crate::ty::Ty> = BTreeMap::new();
+        for d in &docs {
+            for (k, v) in &d.typedefs {
+                typedefs.insert(k.clone(), v.clone());
+            }
+        }
+        let out = render_types_dts(&typedefs, &Default::default());
+        assert!(out.contains("cancel_reason: string;"), "{out}");
+        assert!(out.contains("task_center_user_pk?: string;"), "{out}");
+        assert!(out.contains("acc_name?: string;"), "{out}");
+        assert!(!out.contains("string | null"), "{out}");
     }
 }

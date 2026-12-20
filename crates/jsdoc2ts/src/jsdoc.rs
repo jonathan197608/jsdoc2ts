@@ -120,12 +120,23 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
             .or_else(|| line.strip_prefix("@prop"))
         {
             if let Some(td) = &pending_typedef {
-                let (ty, _) = parse_type_head(rest);
-                let name = rest
-                    .split_whitespace()
-                    .find(|w| !w.starts_with('{'))
-                    .unwrap_or("")
-                    .to_string();
+                let (ty, _typed, mut name, mut optional, _default) = parse_param_tag(rest);
+                // `@property {string|undefined} x` 是"字段可能缺席"：语料里这是主要写法，
+                // 必须发成可选属性 `x?: string`，否则每个只构造部分字段的调用点都报 TS2740。
+                if !optional {
+                    // `take_type_prefix` 会连花括号一起返回，先剥掉再按 `|` 切联合臂。
+                    let (raw_ty, _) = take_type_prefix(rest);
+                    let norm = raw_ty.trim().trim_matches(|c| c == '{' || c == '}');
+                    if norm
+                        .split('|')
+                        .any(|a| a.trim().eq_ignore_ascii_case("undefined"))
+                    {
+                        optional = true;
+                    }
+                }
+                if optional {
+                    name = format!("[{name}]");
+                }
                 if !name.is_empty() {
                     if let Some(Ty::AnyObj) | Some(Ty::Unknown) = doc.typedefs.get(td) {
                         doc.typedefs

@@ -13,6 +13,9 @@
   `Partial<{...}>`；此前发"全字段必填"，等于用工具自己的一条分支证据否证另一条（`TS2740`）。
   新增 `Ty::Partial`，join 保留 Partial 语义，`covers` 视 `Partial<T>` 覆盖同形 `Obj`。
 - 新增回归用例：`tests/type_parse.rs::unknown_signature_function_is_callable`。
+- R46′：`@property {T|undefined} k` / `@property {T} [k]` 现在发成可选属性 `k?: T`（此前发必填
+  `k: T | null`，把每个"只构造部分字段"的对象字面量判成 `TS2740`）。`{T|null}` 仍为必填。
+  语料实测该族误报 73 → 22。新增用例 `apply::tests::undefined_union_property_is_optional`。
 
 ## [0.1.2] - 2026-12-20
 
