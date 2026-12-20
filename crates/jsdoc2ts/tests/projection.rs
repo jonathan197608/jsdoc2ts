@@ -55,6 +55,33 @@ fn nested_selection_expands() {
 }
 
 #[test]
+fn all_root_fields_are_kept() {
+    // 根层多个别名指向同一字段：三个都必须留在形状里（曾经只取第一个，另两个字段从类型里消失）
+    let sc = load_schema();
+    let rep = shape_of(
+        &sc,
+        r#"query { q1: items(ids: ["1"]) { meta { code } } q2: items(ids: ["2"]) { detail { flag } } }"#,
+    );
+    assert_eq!(rep.shapes, 1, "{:?}", rep.unresolved_samples);
+    let shape = &rep.samples[0];
+    let names: Vec<&str> = shape.fields.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(names, vec!["q1", "q2"], "{:?}", shape.fields);
+    assert!(shape.fields[0].1.contains("code"), "{:?}", shape.fields);
+    assert!(shape.fields[1].1.contains("flag"), "{:?}", shape.fields);
+}
+
+#[test]
+fn custom_scalar_falls_back_to_any() {
+    // SDL 的自定义标量（夹具里的 `scalar Id`）在 TS 里没有声明；发裸名字只会得到 TS2304
+    let sc = load_schema();
+    let rep = shape_of(&sc, r#"query { ids }"#);
+    assert_eq!(rep.shapes, 1, "{:?}", rep.unresolved_samples);
+    let ts = &rep.samples[0].fields[0].1;
+    assert_eq!(ts, "Array<any>", "自定义标量应落 any: {ts}");
+    assert_eq!(rep.unresolved, 0, "{:?}", rep.unresolved_samples);
+}
+
+#[test]
 fn dynamic_selection_stops() {
     let sc = load_schema();
     let rep = shape_of(&sc, r#"query { items(ids: ["1"]) { ${fields} } }"#);

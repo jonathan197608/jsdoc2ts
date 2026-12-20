@@ -15,6 +15,7 @@ scalar Id
 type QueryRoot {
   items(ids: [Id!]!): [Item!]!
   rows(sql: String!): [[String!]!]!
+  ids: [Id!]!
 }
 
 type Item {

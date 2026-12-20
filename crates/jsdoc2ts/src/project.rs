@@ -716,10 +716,9 @@ fn ts_of_ref(
         Some(schema::Kind::Scalar) | None => {
             if let Some(p) = schema::scalar_ts(name) {
                 (single(p.to_string()), false)
-            } else if schema.types.contains_key(name) {
-                (single(name.to_string()), false)
             } else {
-                unresolved.push(format!("unknown_scalar {name}"));
+                // SDL 里的自定义标量（`scalar OrderCode`）在 TS 里没有任何对应声明：
+                // 照字面发这个名字只会得到 TS2304。它的运行时值是不定结构，按 R30′ 显式 `any`。
                 (single("any".to_string()), false)
             }
         }
@@ -799,42 +798,38 @@ pub fn shape_of(schema: &Schema, site: &CallSite) -> Result<(Shape, usize), Stri
         "mutation" => &schema.mutation_root,
         _ => &schema.query_root,
     };
-    let first = nodes.first().ok_or_else(|| "选择集为空".to_string())?;
+    if nodes.is_empty() {
+        return Err("选择集为空".to_string());
+    }
 
-    let r = schema
-        .field(root_type, &first.name)
-        .ok_or_else(|| format!("根字段 {} 不在 SDL 的 {root_type} 上", first.name))?;
-    let payload_ty = r.base_name().to_string();
     let mut budget = 400usize;
     let start_budget = budget;
     let mut unresolved = Vec::new();
 
-    // 形状 = 根变量拿到的整个对象：`{ q: Array<{...}> }`（别名保留）
-    let (fields, dyn_flag) = if schema.is_object_like(&payload_ty) && !first.sub.is_empty() {
-        let (fields, un, d) = expand(
-            schema,
-            root_type,
-            std::slice::from_ref(first),
-            0,
-            &mut budget,
-        );
+    // 形状 = 根变量拿到的整个对象。**根层所有字段都要展开**：`{ q1: a, q2: a, q3: a }`
+    // 这类多别名根字段在语料里很常见，只取第一个会让另外两个字段从类型里消失（TS2339）。
+    for n in &nodes {
+        if !n.sub.is_empty()
+            && schema
+                .field(root_type, &n.name)
+                .map(|r| !schema.is_object_like(r.base_name()))
+                .unwrap_or(false)
+        {
+            unresolved.push(format!("{}({}) 是标量但查询带选择集", root_type, n.name));
+        }
+    }
+    let (fields, dyn_flag) = {
+        let (fields, un, d) = expand(schema, root_type, &nodes, 0, &mut budget);
         unresolved.extend(un);
         (fields, d)
-    } else if first.sub.is_empty() {
-        let (ts, d) = ts_of_ref(schema, r, &[], 0, &mut budget, &mut unresolved);
-        (
-            vec![(
-                first.alias.clone().unwrap_or_else(|| first.name.clone()),
-                ts,
-                r.nullable(),
-            )],
-            d,
-        )
-    } else {
-        // 标量但写了选择集（SDL 与查询不一致）：照实记为未解析
-        unresolved.push(format!("{payload_ty} 是标量但查询带选择集"));
-        (Vec::new(), false)
     };
+    if fields.is_empty() && !dyn_flag {
+        // 一个根字段都展开不出来：按"根字段不在 SDL"报，别落成空形状去注掉整个变量。
+        return Err(format!(
+            "根字段 {} 不在 SDL 的 {root_type} 上",
+            nodes[0].name
+        ));
+    }
 
     let id = format!(
         "{}_{}_L{}",
