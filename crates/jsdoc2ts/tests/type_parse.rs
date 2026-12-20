@@ -20,6 +20,19 @@ fn primitives_and_arrays() {
 }
 
 #[test]
+fn unknown_signature_function_is_callable() {
+    // `{Function}` / `{function}` 是"签名未知的可调用值"：必须发成可传参的调用签名，
+    // 发成 `() => any` 会让每个真实回调（如 verifyFuncTemplate(verify, req)）报 TS2345。
+    assert_eq!(p("{Function}").render(), "(...args: any[]) => any");
+    assert_eq!(p("{function}").render(), "(...args: any[]) => any");
+    // 带参签名仍按真实参数表发（`Fn` 的普通路径不受影响）。
+    assert_eq!(
+        Ty::Fn(vec![Ty::Str], Box::new(Ty::Unknown)).render(),
+        "(string) => any"
+    );
+}
+
+#[test]
 fn nested_generics() {
     assert_eq!(p("{Array<Array<string>>}").render(), "string[][]");
     assert_eq!(p("{Promise<Order>}").render(), "Order");

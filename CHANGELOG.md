@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- R44′：`{Function}` / `{function}` 不再渲成 `() => any`（断言"零参数"，把每个真实回调都判成
+  `TS2345`），改为 `(...args: any[]) => any`。语料实测该族误报 60 处归零。
+- R45′：函数体内既有全形状 `return {...}` 又有空字面量 `return {}` 时，返回类型发
+  `Partial<{...}>`；此前发"全字段必填"，等于用工具自己的一条分支证据否证另一条（`TS2740`）。
+  新增 `Ty::Partial`，join 保留 Partial 语义，`covers` 视 `Partial<T>` 覆盖同形 `Obj`。
+- 新增回归用例：`tests/type_parse.rs::unknown_signature_function_is_callable`。
+
 ## [0.1.2] - 2026-12-20
 
 ### Added

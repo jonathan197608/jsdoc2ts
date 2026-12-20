@@ -182,6 +182,24 @@ rethrow       catch 后原样 throw e —— 不形成族，是传播
 
 语料基线（原体系）：128 个可抛函数，`business` 252 处、`rethrow` 22 处、`other` 27 处、`host` 4 处、`business_err` 2 处。注意这套族统计按"抛出点位"算，与本次按 `throw` 文本统计的 489 存在口径差（前者只算被推断到的可抛函数），取数时不要混用。
 
+### 3.5 R44′ / R45′ 发射形态：不制造调用点误报
+
+两条规则都只管**发射**，不改判定、不改债务账本。它们修的是同一类缺陷：工具给出的类型**否证了语料里合法的用法**，于是 `.ts` 闸门报出的错误其实是工具的错，不是语料的错。
+
+```
+R44′  签名未知的可调用值 → `(...args: any[]) => any`
+      JSDoc `{Function}` / `{function}` 只有"可调用"这一条信息，参数表是 ⊥。
+
+R45′  函数体既有全形状 `return {...}` 又有空字面量 `return {}` → `Partial<{...}>`
+      同一函数的两个 return 站点互相否证时，取两者的公共下界，而不是拿全形状去驳早退分支。
+```
+
+**为什么 `() => any` 是错的**：它断言"零参数"。语料 `js/util.js` 的 `verifyFuncTemplate(callback, req)` 把回调参数写成 `{Function}`，真实调用是 `verifyFuncTemplate(verify, req)`，`verify` 有形参——`() => any` 于是把每个回调都判成 `TS2345`。`(...args: any[]) => any` 只声明"可被任意参数调用、返回未知"，与 JSDoc 信息量严格相等。
+
+**为什么早退要 `Partial`**：`getGeoInfo` 这类函数在"接口返回空"时 `return {}`，正常路径返回 7 字段对象。join 后如果发成"7 字段必填"，工具就在用自己的一条分支证据去否证另一条分支证据（`TS2740`）。`Partial<{...}>` 表达的是"这些字段可能缺席"，读取端仍需对每个字段取用前判空——**方向与 R11（可空）一致，不是放宽**。
+
+两条规则的判据都可从单文件 AST 直接得到（`Function` 字面量 / `ObjectExpression` 空 `properties`），无跨文件依赖、无猜测成分，因此不进 `undetermined`、不计入 R30′ 债务。
+
 ## 4. 类型格
 
 ```rust
@@ -190,6 +208,7 @@ enum Ty {
     Str, Num, Bool, Null, Undefined,   // Num 合并原 I64/F64
     Array(Box<Ty>), Opt(Box<Ty>),      // Opt 只表可空
     Obj(ShapeId), AnyObj,              // 结构 / "某个对象"
+    Partial(Box<Ty>),                  // R45′：早退空字面量 ⇒ 字段可缺席
     Rec(Box<Ty>),                      // 原 Map<String,T> → Record<string,T>
     Fn(Vec<Ty>, Box<Ty>),              // 原 Callback + 返回类型
     Union(Vec<Ty>), Poly(Vec<Ty>),     // 联合升为一等；多态参数

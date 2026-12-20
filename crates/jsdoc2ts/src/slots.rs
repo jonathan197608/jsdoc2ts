@@ -265,6 +265,8 @@ struct ReturnCollector<'c, 'a> {
     ctx: &'c Ctx<'a>,
     out: Vec<Ty>,
     sentinel: bool,
+    /// 存在 `return {}` 这类空字面量早退（与全形状 return 并存时需要 Partial 化）。
+    empty_obj: bool,
 }
 
 impl<'c, 'a> Visit<'a> for ReturnCollector<'c, 'a> {
@@ -273,6 +275,9 @@ impl<'c, 'a> Visit<'a> for ReturnCollector<'c, 'a> {
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
         if let Some(arg) = &it.argument {
+            if matches!(arg, Expression::ObjectExpression(o) if o.properties.is_empty()) {
+                self.empty_obj = true;
+            }
             let t = self.ctx.type_of(arg);
             // R19′ 触发器：`x || false` / `cond ? p : false`
             if t == Ty::Bool
@@ -416,11 +421,13 @@ impl<'c, 'a> FnCollector<'c, 'a> {
         // 返回槽
         let mut ret_tys = Vec::new();
         let mut sentinel = false;
+        let mut empty_obj_ret = false;
         if block.is_some() || expr.is_some() {
             let mut rc = ReturnCollector {
                 ctx: self.ctx,
                 out: Vec::new(),
                 sentinel: false,
+                empty_obj: false,
             };
             if let Some(b) = block {
                 for s in b.statements.iter() {
@@ -431,6 +438,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                 rc.out.push(self.ctx.type_of(e));
             }
             ret_tys = rc.out;
+            empty_obj_ret = rc.empty_obj;
 
             let mut ss = SentinelScan {
                 ctx: self.ctx,
@@ -454,7 +462,12 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                 (t, Source::Jsdoc, unresolved)
             }
             _ => {
-                let joined = ty::join_all(ret_tys.clone());
+                let mut joined = ty::join_all(ret_tys.clone());
+                // 早退 `return {}` 与全形状 return 并存：发 Partial，否则调用方拿到的是
+                // 一份自己另一条分支都不满足的类型（TS2740）。
+                if empty_obj_ret && matches!(&joined, Ty::Obj(f) if !f.is_empty()) {
+                    joined = Ty::Partial(Box::new(joined));
+                }
                 if joined.is_resolved() {
                     (joined, Source::Inferred, false)
                 } else {

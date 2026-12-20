@@ -17,6 +17,9 @@ pub enum Ty {
     Opt(Box<Ty>),
     /// 就地内联的结构（R20′：不派生名字）
     Obj(Vec<(String, Ty)>),
+    /// `Partial<{...}>`：函数体里既有全形状 return 又有空字面量 `return {}` 早退时，
+    /// 唯一自洽的发射形态（否则工具会拿"全字段必填"去驳自己另一条分支的证据）。
+    Partial(Box<Ty>),
     /// "某个对象"
     AnyObj,
     Rec(Box<Ty>),
@@ -46,6 +49,7 @@ impl Ty {
         match self {
             Ty::Null | Ty::Undefined => true,
             Ty::Opt(_) => true,
+            Ty::Partial(t) => t.nullable(),
             Ty::Union(xs) => xs.iter().any(|x| x.nullable()),
             _ => false,
         }
@@ -66,6 +70,7 @@ pub fn covers(a: &Ty, b: &Ty) -> bool {
             true
         }
         (Ty::Opt(t), _) => covers(t, b) || matches!(b, Ty::Null | Ty::Undefined),
+        (Ty::Partial(t), Ty::Obj(_)) => t.is_resolved(),
         (Ty::Union(xs), _) => xs.iter().any(|x| covers(x, b)),
         _ => false,
     }
@@ -120,6 +125,9 @@ pub fn join(a: &Ty, b: &Ty) -> Ty {
         }
 
         (Ty::Array(x), Ty::Array(y)) => Ty::Array(Box::new(join(x, y))),
+
+        // Partial 只来自"早退空字面量"的函数返回，join 时保留 Partial 语义
+        (Ty::Partial(x), y) | (y, Ty::Partial(x)) => Ty::Partial(Box::new(join(x, y))),
 
         (Ty::Union(xs), y) | (y, Ty::Union(xs)) => {
             if xs.iter().any(|x| covers(x, y)) {
@@ -227,8 +235,14 @@ impl Ty {
                 }
             }
             Ty::AnyObj => "Record<string, any>".to_string(),
+            Ty::Partial(t) => format!("Partial<{}>", t.render()),
             Ty::Rec(t) => format!("Record<string, {}>", t.render()),
             Ty::Fn(args, ret) => {
+                // 无参 + ⊥ 返回 = JSDoc 里的 `{Function}` / `{function}`，即"签名未知的可调用值"。
+                // 不能发成 `() => any`：那等于断言"零参数"，任何传参调用都会 TS2345。
+                if args.is_empty() && ret.is_unknown() {
+                    return "(...args: any[]) => any".to_string();
+                }
                 let a: Vec<String> = args.iter().map(|x| x.render()).collect();
                 format!("({}) => {}", a.join(", "), ret.render())
             }
