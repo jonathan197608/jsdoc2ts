@@ -96,9 +96,11 @@ budget may only go down over time.
   instead of failing), `@throws` vs `ErrorSummary` disjointness (`throws_mismatch`: declared with a message but
   observed without one -> block; declared non-`Error` but observed `Error`-shaped -> warn), and the schema
   edge cases (fragments / `... on` / one-line SDL / `input` / `union`).
+- Implemented (cont.): multi-operation documents (anonymous selection sets and named operations are both
+  recognized; with more than one, the operation is chosen by the literal `operationName` passed as the second
+  argument at the call site, and an unnamed choice is reported as unresolved instead of guessing).
 - Not yet: the dual-arch image; `--aot` does not pass (`bun build --compile --aot` runs a type check and the
-  remaining 1,737 corpus-semantic diagnostics stop it, so `[build] aot` defaults to false and uses `--compile`);
-  multi-operation documents still only use the first operation.
+  remaining 1,737 corpus-semantic diagnostics stop it, so `[build] aot` defaults to false and uses `--compile`).
 
 ## Requirements
 

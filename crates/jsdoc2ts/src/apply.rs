@@ -174,7 +174,7 @@ pub fn render(
             if site.var_end == 0 || site.has_annotation {
                 continue;
             }
-            let Some((sh, _)) = crate::project::shape_of(schema, &site) else {
+            let Ok((sh, _)) = crate::project::shape_of(schema, &site) else {
                 continue;
             };
             // 动态选择集、SDL 里查不到的字段、空形状 → 交回 `any`（保守：宁可不注解）

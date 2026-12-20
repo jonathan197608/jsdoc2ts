@@ -13,6 +13,9 @@
   声明带 message 而实测无 message → 阻断；声明非 `Error` 而实测 `Error` 形 → 警告。
 - schema/查询边角：fragment 定义与 `...Spread` / `... on T {}` 内联、一行式 SDL
   （`type X { a: String b: Int }`）、`input` / `union` 显式化。
+- 多 operation 文档：`scan_operations`（顶层 operation 扫描，fragment 整块跳过、`#` 注释当空白）与
+  `pick_operation`（单 operation 直接用；多 operation 按调用点第二个实参的字面量 `operationName` 选取，
+  缺名字或名字不存在都记未解析样本，不再静默取首个）。
 - 测试：`tests/baseline_gate.rs`（库侧基线语义）、`tests/cli.rs`（退出码：缺配置 / 基线缺文件 /
   回归 / `--mode loose` / stale / `--out` / 拼错参数）。
 

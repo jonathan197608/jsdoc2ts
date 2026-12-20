@@ -70,7 +70,8 @@ R19′/R27′/R30′/L4 的产出是**债务台账**（`MISSING_ANNOTATION.md`�
 - 已实现（续）：`check` 与 `build` 编排（`analyze` 门禁 → `apply` → `bun fmt` → `bun build [--compile]`，含 Windows `bun.cmd` 解析与路径绝对化；命令口径按 bun 1.5.0 官网文档校准：`bun fmt` 要 `--ignore-path`+`--no-script`、退出码只认 `--check`、目录模式 2 轮收敛；`--aot` 隐含类型检查）。
 - 已实现（续）：L4 投影发射（286 个调用点里 273 个变量拿到 SDL 形状；动态选择集/漂移字段/超 600 字符的一律跳过）、`@typedef` 点号键还原嵌套（1,843 条 `TS2339` 的来源）。
 - 已实现（续）：`baseline.json` 断言（`baseline` 子命令生成 / `--gate baseline` 比对，每个键只许降，只装债务不装规模；`corpus_rev` 不一致只标 stale）、`@throws` × `ErrorSummary` 不相交判定（`throws_mismatch`：声明带 message 而实测无 message → 阻断，声明非 Error 而实测是 Error 形 → 警告）、schema 边角（fragment / `... on` / 一行式 SDL / `input` / `union`）。
-- 未实现：双架构镜像；`--aot` 通不过（`bun build --compile --aot` 触发类型检查，被剩余 1,737 条语料语义类错误拦下，故 `[build] aot` 默认 false 走 `--compile`）；多 operation 的查询只取首个。
+- 已实现（续）：多 operation 文档（匿名选择集与具名 operation 都识别；多于一个时按调用点第二个实参的字面量 operationName 选取，缺名字记未解析而不猜）。
+- 未实现：双架构镜像；`--aot` 通不过（`bun build --compile --aot` 触发类型检查，被剩余 1,737 条语料语义类错误拦下，故 `[build] aot` 默认 false 走 `--compile`）。
 
 ## 依赖
 

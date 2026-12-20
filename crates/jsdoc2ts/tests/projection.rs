@@ -14,12 +14,20 @@ fn load_schema() -> schema::Schema {
 }
 
 fn shape_of(sc: &schema::Schema, query: &str) -> project::ProjectionReport {
+    shape_of_named(sc, query, None)
+}
+
+fn shape_of_named(
+    sc: &schema::Schema,
+    query: &str,
+    op_name: Option<&str>,
+) -> project::ProjectionReport {
     let mut rep = project::ProjectionReport::default();
     let site = project::CallSite {
         file: "routes/test.js".to_string(),
         line: 1,
         root_var: Some("resp".to_string()),
-        op: String::new(),
+        op_name: op_name.map(|s| s.to_string()),
         query: format!("`{query}`"),
         var_end: 0,
         has_annotation: false,
@@ -136,4 +144,64 @@ fragment A on Item { ...B }
 fragment B on Item { ...A }"#,
     );
     assert_eq!(rep.shapes, 1, "{:?}", rep.unresolved_samples);
+}
+
+#[test]
+fn scan_operations_counts_top_level_only() {
+    // 匿名选择集算一个 operation；fragment 定义不算；`#` 注释当空白
+    let ops = project::scan_operations(
+        "# 头部注释\n{ rows(sql: \"1\") }\nfragment F on Item { meta { code } }",
+    );
+    assert_eq!(ops.len(), 1, "{ops:?}");
+    assert_eq!(ops[0].kind, "query");
+    assert!(ops[0].name.is_none());
+
+    let two = project::scan_operations(
+        "query A($id: Id!) { items(ids: [$id]) { meta { code } } }\nmutation B { rows(sql: \"x\") }",
+    );
+    assert_eq!(two.len(), 2, "{two:?}");
+    assert_eq!(two[0].name.as_deref(), Some("A"));
+    assert_eq!(two[1].kind, "mutation");
+    assert_eq!(two[1].name.as_deref(), Some("B"));
+}
+
+#[test]
+fn multi_operation_without_name_is_not_guessed() {
+    let sc = load_schema();
+    let doc = "query A { rows(sql: \"1\") }\nquery B { items(ids: [\"1\"]) { meta { code } } }";
+    let rep = shape_of(&sc, doc);
+    assert_eq!(
+        rep.shapes, 0,
+        "多 operation 不该猜第一个: {:?}",
+        rep.unresolved_samples
+    );
+    let why = rep.unresolved_samples.first().expect("应记未解析样本");
+    assert!(why.contains("2 个 operation"), "{why}");
+    assert!(why.contains("operationName"), "{why}");
+}
+
+#[test]
+fn multi_operation_picks_named_one() {
+    let sc = load_schema();
+    let doc = "query A { rows(sql: \"1\") }\nquery B { items(ids: [\"1\"]) { meta { code } } }";
+
+    let rep = shape_of_named(&sc, doc, Some("B"));
+    assert_eq!(rep.shapes, 1, "{:?}", rep.unresolved_samples);
+    let ts = &rep.samples[0].fields[0].1;
+    assert!(ts.starts_with("Array<"), "B 应走 items 列表: {ts}");
+    assert!(ts.contains("code"), "B 的嵌套字段丢失: {ts}");
+
+    // 指名第一个同样生效：形状跟着名字走，不跟位置走
+    let rep_a = shape_of_named(&sc, doc, Some("A"));
+    assert_eq!(rep_a.samples[0].fields[0].0, "rows");
+}
+
+#[test]
+fn unknown_operation_name_is_reported() {
+    let sc = load_schema();
+    let doc = "query A { rows(sql: \"1\") }\nquery B { rows(sql: \"2\") }";
+    let rep = shape_of_named(&sc, doc, Some("Nope"));
+    assert_eq!(rep.shapes, 0);
+    let why = rep.unresolved_samples.first().expect("应记未解析样本");
+    assert!(why.contains("operationName `Nope` 不在文档里"), "{why}");
 }

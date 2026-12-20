@@ -21,7 +21,8 @@ pub struct CallSite {
     pub file: String,
     pub line: u32,
     pub root_var: Option<String>,
-    pub op: String,
+    /// 第二个实参里的字面量 operationName（`gql(q, "Foo")`）；没有就是 `None`
+    pub op_name: Option<String>,
     pub query: String,
     /// 变量名末尾的字节偏移（0 = 没有可注解的变量名，如解构声明）
     pub var_end: u32,
@@ -131,11 +132,16 @@ impl<'a> Visit<'a> for CallScan<'a> {
                                 }
                                 _ => (0, false),
                             };
+                            let op_name = call
+                                .arguments
+                                .iter()
+                                .skip(1)
+                                .find_map(|a| op_name_of(a.as_expression()));
                             self.out.push(CallSite {
                                 file: self.rel.to_string(),
                                 line: line_of(self.src, t.span.start),
                                 root_var: var,
-                                op: String::new(),
+                                op_name,
                                 query: raw,
                                 var_end,
                                 has_annotation: has_ann,
@@ -213,49 +219,171 @@ pub fn strip_template(raw: &str) -> (String, bool) {
     (String::from_utf8_lossy(&out).into_owned(), dynamic)
 }
 
-/// 取 operation 关键字与首个选择集。
-pub fn parse_query(text: &str) -> Option<(String, Vec<Node>)> {
-    let b = text.as_bytes();
-    let mut i = 0usize;
-    let skip_ws = |i: &mut usize| {
-        while *i < b.len() && (b[*i] as char).is_whitespace() {
-            *i += 1;
-        }
-    };
-    skip_ws(&mut i);
+/// 文档里的一个顶层 operation。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Operation {
+    /// `query` / `mutation` / `subscription`
+    pub kind: String,
+    /// 具名 operation 的名字；匿名选择集为 `None`
+    pub name: Option<String>,
+    /// 选择集 `{` 的字节下标
+    pub body: usize,
+}
 
-    let mut op = "query".to_string();
-    let word_start = i;
-    while i < b.len() && ((b[i] as char).is_alphanumeric() || b[i] == b'_') {
-        i += 1;
-    }
-    let word = &text[word_start..i];
-    if matches!(word, "query" | "mutation" | "subscription") {
-        op = word.to_string();
-        // 跳过 name / 变量定义 / 指令，直到 '{'
-        let mut depth = 0i32;
-        while i < b.len() {
-            match b[i] as char {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                '{' if depth == 0 => break,
-                _ => {}
+/// 扫出文档里**所有**顶层 operation（`fragment` 定义整块跳过，注释与逗号当空白）。
+pub fn scan_operations(text: &str) -> Vec<Operation> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        skip_trivia(b, &mut i);
+        if i >= b.len() {
+            break;
+        }
+        if b[i] == b'{' {
+            // 匿名选择集 = 匿名 query；整块跳过，别把里面的字段当顶层
+            out.push(Operation {
+                kind: "query".to_string(),
+                name: None,
+                body: i,
+            });
+            i = skip_block(b, i);
+            continue;
+        }
+        if !is_word(b[i]) {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < b.len() && is_word(b[i]) {
+            i += 1;
+        }
+        match &text[s..i] {
+            "fragment" => {
+                // `fragment N on T { ... }`：跳到选择集再整块跳过
+                while i < b.len() && b[i] != b'{' {
+                    i += 1;
+                }
+                i = skip_block(b, i);
             }
-            i += 1;
-        }
-    } else {
-        i = word_start;
-        while i < b.len() && b[i] != b'{' {
-            i += 1;
+            kind @ ("query" | "mutation" | "subscription") => {
+                let mut j = i;
+                skip_trivia(b, &mut j);
+                let mut name = None;
+                if j < b.len() && is_word(b[j]) {
+                    let ns = j;
+                    while j < b.len() && is_word(b[j]) {
+                        j += 1;
+                    }
+                    name = Some(text[ns..j].to_string());
+                }
+                // 变量定义（`{` 可能出现在对象字面量里）与指令，都跳过
+                if j < b.len() && b[j] == b'(' {
+                    j = skip_pair(b, j, b'(', b')');
+                }
+                skip_directives(b, &mut j);
+                skip_trivia(b, &mut j);
+                if j < b.len() && b[j] == b'{' {
+                    out.push(Operation {
+                        kind: kind.to_string(),
+                        name,
+                        body: j,
+                    });
+                    i = skip_block(b, j);
+                }
+            }
+            _ => {}
         }
     }
-    if i >= b.len() || b[i] != b'{' {
-        return None;
+    out
+}
+
+/// 从一段文档里挑一个 operation。
+///
+/// 只有一个就直接用它；多个必须靠调用点的字面量 operationName 指名 —— 这正是 GraphQL
+/// 对多 operation 文档的要求，猜「第一个」只会把形状挂错变量。
+pub fn pick_operation(text: &str, name: Option<&str>) -> Result<Operation, String> {
+    let ops = scan_operations(text);
+    match (ops.len(), name) {
+        (0, _) => Err("文档里没有 operation".to_string()),
+        (1, _) => Ok(ops.into_iter().next().unwrap()),
+        (n, None) => Err(format!(
+            "文档含 {n} 个 operation，调用点未给字面量 operationName"
+        )),
+        (_, Some(want)) => ops
+            .into_iter()
+            .find(|o| o.name.as_deref() == Some(want))
+            .ok_or_else(|| format!("operationName `{want}` 不在文档里")),
     }
+}
+
+/// 取 operation 关键字与首个选择集（文档里必须恰好一个 operation）。
+pub fn parse_query(text: &str) -> Option<(String, Vec<Node>)> {
+    parse_query_named(text, None).ok()
+}
+
+/// 按 operationName 取一个 operation 的关键字与选择集；多个 operation 时必须给名字。
+pub fn parse_query_named(text: &str, name: Option<&str>) -> Result<(String, Vec<Node>), String> {
+    let op = pick_operation(text, name)?;
+    let b = text.as_bytes();
     // fragment 定义通常写在 operation 之后，必须先扫一遍再解析选择集
     let frags = scan_fragments(b);
-    let (nodes, _) = parse_set(b, i, &frags, 0)?;
-    Some((op, nodes))
+    let (nodes, _) =
+        parse_set(b, op.body, &frags, 0).ok_or_else(|| "选择集解析失败".to_string())?;
+    Ok((op.kind, nodes))
+}
+
+/// 空白、逗号、`#` 注释。
+fn skip_trivia(b: &[u8], i: &mut usize) {
+    while *i < b.len() {
+        match b[*i] {
+            c if (c as char).is_whitespace() || c == b',' => *i += 1,
+            b'#' => {
+                while *i < b.len() && b[*i] != b'\n' {
+                    *i += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+}
+
+/// `at` 处的开括号 → 匹配闭括号之后的字节下标（未闭合则到文末）。
+fn skip_pair(b: &[u8], at: usize, open: u8, close: u8) -> usize {
+    let mut depth = 0i32;
+    let mut i = at;
+    while i < b.len() {
+        if b[i] == open {
+            depth += 1;
+        } else if b[i] == close {
+            depth -= 1;
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+/// `{ ... }` 整块跳过；`at` 不是 `{` 时原样返回，避免死循环。
+fn skip_block(b: &[u8], at: usize) -> usize {
+    if at < b.len() && b[at] == b'{' {
+        skip_pair(b, at, b'{', b'}')
+    } else {
+        at
+    }
+}
+
+/// 调用点第二个实参若是字面量字符串（含无插值模板），当作 operationName。
+fn op_name_of(expr: Option<&Expression<'_>>) -> Option<String> {
+    match expr? {
+        Expression::StringLiteral(s) => s.value.as_str().map(|v| v.to_string()),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+            t.quasis.first().map(|q| q.value.raw.to_string())
+        }
+        _ => None,
+    }
 }
 
 fn is_word(b: u8) -> bool {
@@ -660,17 +788,22 @@ fn pascal_stem(rel: &str) -> String {
 }
 
 /// 一个调用点 → 一张形状（根变量拿到的载荷字段）；第二个返回值是展开消耗的字段预算。
-pub fn shape_of(schema: &Schema, site: &CallSite) -> Option<(Shape, usize)> {
+///
+/// `Err` 是「这张形状拿不到」的原因（文档没 operation、多 operation 缺 operationName、
+/// 根字段不在 SDL），由调用方记进未解析样本 —— 宁可少挂一张形状，也不猜。
+pub fn shape_of(schema: &Schema, site: &CallSite) -> Result<(Shape, usize), String> {
     let (text, dyn_hint) = strip_template(&site.query);
-    let (op, nodes) = parse_query(&text)?;
+    let (op, nodes) = parse_query_named(&text, site.op_name.as_deref())?;
 
     let root_type = match op.as_str() {
         "mutation" => &schema.mutation_root,
         _ => &schema.query_root,
     };
-    let first = nodes.first()?;
+    let first = nodes.first().ok_or_else(|| "选择集为空".to_string())?;
 
-    let r = schema.field(root_type, &first.name)?;
+    let r = schema
+        .field(root_type, &first.name)
+        .ok_or_else(|| format!("根字段 {} 不在 SDL 的 {root_type} 上", first.name))?;
     let payload_ty = r.base_name().to_string();
     let mut budget = 400usize;
     let start_budget = budget;
@@ -709,7 +842,7 @@ pub fn shape_of(schema: &Schema, site: &CallSite) -> Option<(Shape, usize)> {
         site.root_var.clone().unwrap_or_else(|| "anon".to_string()),
         site.line
     );
-    Some((
+    Ok((
         Shape {
             id,
             list: false,
@@ -723,13 +856,19 @@ pub fn shape_of(schema: &Schema, site: &CallSite) -> Option<(Shape, usize)> {
 
 /// 一个调用点 → 一张形状（根变量拿到的载荷字段）。
 pub fn project_call(schema: &Schema, site: &CallSite, shapes: &mut ProjectionReport) {
-    let Some((sh, fields_used)) = shape_of(schema, site) else {
-        shapes.unresolved_samples.push(format!(
-            "L{}:{} parse_query 失败或根字段不在 SDL",
-            site.line,
-            site.root_var.as_deref().unwrap_or("?")
-        ));
-        return;
+    let (sh, fields_used) = match shape_of(schema, site) {
+        Ok(v) => v,
+        Err(why) => {
+            if shapes.unresolved_samples.len() < 40 {
+                shapes.unresolved_samples.push(format!(
+                    "{} L{}:{} {why}",
+                    site.file,
+                    site.line,
+                    site.root_var.as_deref().unwrap_or("?")
+                ));
+            }
+            return;
+        }
     };
     shapes.parsed += 1;
     let unresolved = sh.unresolved.clone();

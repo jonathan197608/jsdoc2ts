@@ -1,4 +1,4 @@
-# jsdoc2ts 实施方案 v10.0
+# jsdoc2ts 实施方案 v10.1
 
 > 规则书：`TYPING_DISCIPLINE.md` v2.4（已定稿）。本文只给结论。
 > 规模：新写 ≈4,900 行 / 改造 ≈1,600 行；56.5 人日（含 1.5 人日开工前置）。语料为纯 JS（433 文件），无 `package.json`、无外部依赖、100% 别名 import。
@@ -461,8 +461,8 @@ git -C \\<corpus-repo> rev-parse HEAD > D:\corpus\.corpus-rev
 3. ~~L4 投影接进 `apply`~~ **已做**（273/286 调用点，见 §6.1 ⑤）：形状挂在调用点变量上，传输层返回 `any`；`@typedef` 点号键已还原成嵌套。剩余 `TS2339` 449 条是语料 JSDoc 与代码真不一致。
 4. `check` / `build` 子命令 **已实现**（不再是 exit 2 占位）；`baseline.json` 断言 **已做**（`baseline` 子命令 + `[gate] baseline`）；双架构镜像 **未做**。
 5. ~~`@throws` 与 `ErrorSummary.families` 不相交判定~~ **已做**（见已定 22，语料实测 0 命中——语料只有 1 处 `@throws` 且与抛错一致）。
-6. schema/查询边角：fragment 定义与 `...Spread` / `... on T {}` 内联、一行式 SDL（`type X { a: String b: Int }`）、`input`/`union` 显式化 **已支持**；循环片段靠 `depth<8` 兜住；未定义片段降级 `dynamic`。仍未支持：多 operation 只取首个。
+6. schema/查询边角：fragment 定义与 `...Spread` / `... on T {}` 内联、一行式 SDL（`type X { a: String b: Int }`）、`input`/`union` 显式化、**多 operation 文档**（`scan_operations` / `pick_operation`）**已支持**；循环片段靠 `depth<8` 兜住；未定义片段降级 `dynamic`。多 operation 的选取规则：只有一个就用它，多个则必须由调用点第二个实参的字面量 operationName 指名（GraphQL 语义），缺名字记未解析样本、不猜第一个。
 7. 工程门禁：CI 已加 `cargo fmt --all -- --check` 与 `cargo clippy --all-targets -- -D warnings`（本地 clippy 已清零）。
 
 ---
-变更：v10.0 `baseline` 门禁 + `throws_mismatch` + schema 边角（fragment/一行式/input）+ CI 加 fmt/clippy；v9.8 L4 投影发射 + 点号键嵌套 + 空对象 `Record`（`tsc` 3,015 → 1,584）；v9.7 `check`/`build` 编排落地 + `--compile`⇒`--check` 订正 + 解构形参/空字面量两类注释修正；v9.6 M3 `apply` 落地 + §6.1 实测（文本补丁路线、入口目录展开、载荷洗成 `Record<string, any>`、`tsc` 残留按类归因）；v9.5 R42′ 四件；v9.4 具名类型三分类 + `[types] opaque`；v9.3 投影口径；v9.2 回填 P0 四探针实测 + `_host.ts` 注入订正 + 0.158 破坏点 + M0 骨架落地；v9.1 开工前置 + 子进程契约；v9 结论化；v8 import 自动归一；v7 语料路径与别名实测；v6 三条冻结检查 fail-close；v5 语料无依赖；v4 结论化；v3 单路径 `cargo install` + 2 包；v2 cargo 子命令 + bun 编排；v1 subtree/vendor + 48 人日。
+变更：v10.1 多 operation 按 operationName 选取（缺名字记未解析）+ 基线/CLI 端到端测试；v10.0 `baseline` 门禁 + `throws_mismatch` + schema 边角（fragment/一行式/input）+ CI 加 fmt/clippy；v9.8 L4 投影发射 + 点号键嵌套 + 空对象 `Record`（`tsc` 3,015 → 1,584）；v9.7 `check`/`build` 编排落地 + `--compile`⇒`--check` 订正 + 解构形参/空字面量两类注释修正；v9.6 M3 `apply` 落地 + §6.1 实测（文本补丁路线、入口目录展开、载荷洗成 `Record<string, any>`、`tsc` 残留按类归因）；v9.5 R42′ 四件；v9.4 具名类型三分类 + `[types] opaque`；v9.3 投影口径；v9.2 回填 P0 四探针实测 + `_host.ts` 注入订正 + 0.158 破坏点 + M0 骨架落地；v9.1 开工前置 + 子进程契约；v9 结论化；v8 import 自动归一；v7 语料路径与别名实测；v6 三条冻结检查 fail-close；v5 语料无依赖；v4 结论化；v3 单路径 `cargo install` + 2 包；v2 cargo 子命令 + bun 编排；v1 subtree/vendor + 48 人日。
