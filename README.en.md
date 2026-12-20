@@ -8,8 +8,8 @@ The goal is not syntax conversion for its own sake: typed output is used as a *d
 JS coding style and eliminate latent bugs. Every place where a type cannot be proven is recorded in a debt ledger
 rather than silently annotated with `any`.
 
-- Design plan: [docs/IMPL_PLAN.md](https://github.com/jonathan197608/jsdoc2ts/blob/main/docs/IMPL_PLAN.md) (Chinese, v9.9)
-- Typing rules: [docs/TYPING_DISCIPLINE.md](https://github.com/jonathan197608/jsdoc2ts/blob/main/docs/TYPING_DISCIPLINE.md) (Chinese, v2.4)
+- Design plan: [docs/IMPL_PLAN.md](https://github.com/jonathan197608/jsdoc2ts/blob/main/docs/IMPL_PLAN.md) (Chinese, v10.1)
+- Typing rules: [docs/TYPING_DISCIPLINE.md](https://github.com/jonathan197608/jsdoc2ts/blob/main/docs/TYPING_DISCIPLINE.md) (Chinese, v2.5)
 - Repository: <https://github.com/jonathan197608/jsdoc2ts>
 
 ## Layout

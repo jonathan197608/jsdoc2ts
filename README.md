@@ -2,8 +2,8 @@
 
 把「JSDoc + 纯 JS」语料内联改写成带真类型的 TS，并由 `cargo jsdoc2ts build` 直接产出一个可执行二进制（替代 rquickjs 嵌入方案）。
 
-- 方案：[`docs/IMPL_PLAN.md`](docs/IMPL_PLAN.md)（v9.9）
-- 规则书：[`docs/TYPING_DISCIPLINE.md`](docs/TYPING_DISCIPLINE.md)（v2.4，已定稿）
+- 方案：[`docs/IMPL_PLAN.md`](docs/IMPL_PLAN.md)（v10.1）
+- 规则书：[`docs/TYPING_DISCIPLINE.md`](docs/TYPING_DISCIPLINE.md)（v2.5，已定稿）
 - 仓库：<https://github.com/jonathan197608/jsdoc2ts>
 
 ## 结构
