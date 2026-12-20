@@ -17,3 +17,6 @@ build.log
 node_modules/
 
 pk*.txt
+
+# IDE
+.idea/

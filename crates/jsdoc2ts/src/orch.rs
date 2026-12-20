@@ -87,10 +87,7 @@ fn run(
     //     `--check`：`0` 干净 / `1` 有文件要格式化 / `2` 出错；
     //   - 目录模式**单轮不收敛**：一轮写完后仍有 3~5 个文件被 `--check` 点名，
     //     第二轮写完才 `All N files are formatted.`。
-    let ignore = ts_dir
-        .parent()
-        .unwrap_or(&ts_dir)
-        .join(".fmtignore");
+    let ignore = ts_dir.parent().unwrap_or(&ts_dir).join(".fmtignore");
     if !ignore.exists() {
         let _ = std::fs::write(&ignore, "");
     }
@@ -286,8 +283,7 @@ fn first_line(s: &str) -> String {
 fn last_line(s: &str) -> Option<String> {
     s.lines()
         .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .last()
+        .rfind(|l| !l.is_empty())
         .map(|l| l.to_string())
 }
 

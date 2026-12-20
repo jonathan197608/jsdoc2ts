@@ -59,14 +59,15 @@ apply: files=431 annotations=4420 projected=261 imports=1137 jsdoc_removed=679 t
 ```
 
 `strict` 下任一**冻结检查**命中即 exit 1；`--mode loose` 只报警不阻断（单向降档）。
-R19′/R27′/R30′/L4 的产出是**债务台账**（`MISSING_ANNOTATION.md`），当前不参与退出码——M4 才按配额比 baseline 判定。
+R19′/R27′/R30′/L4 的产出是**债务台账**（`MISSING_ANNOTATION.md`），本身不参与退出码；要它参与就配 `[gate] baseline`，按「只许降」比 baseline（见 `docs/BASELINE.md`）。
 
 ## 已实现 / 未实现
 
 - 已实现：M0（config / corpus / 三条冻结检查 / Report）、M1 的 L0–L3（JSDoc 扫描 → 槽枚举 → 局部定型 → R19′/R27′/R30′ 判定 → 债务账本）、L4 投影（`schema.graphql` SDL 解析 → 调用点选择集 → 根变量对象形状表 → JSDoc 具名类型三分类消解：opaque / malformed / unresolved）、M2 的 R42′ 四件（边界归一化 `unnormalized_boundary` / 每函数 `ErrorSummary` / 协议消费点 `error_protocol_compare` / `non_error_throw` 分级）、M3 的 `apply`（槽位内联注解 / 箭头形参显式 `any` / 别名 import → 相对说明符 / 删已内联 JSDoc / 生成 `_host.ts`+`_entry.ts`+`_types.d.ts`+`tsconfig.json`）。
 - 已实现（续）：`check` 与 `build` 编排（`analyze` 门禁 → `apply` → `bun fmt` → `bun build [--compile]`，含 Windows `bun.cmd` 解析与路径绝对化；命令口径按 bun 1.5.0 官网文档校准：`bun fmt` 要 `--ignore-path`+`--no-script`、退出码只认 `--check`、目录模式 2 轮收敛；`--aot` 隐含类型检查）。
 - 已实现（续）：L4 投影发射（286 个调用点里 273 个变量拿到 SDL 形状；动态选择集/漂移字段/超 600 字符的一律跳过）、`@typedef` 点号键还原嵌套（1,843 条 `TS2339` 的来源）。
-- 未实现：`baseline.json` 断言与双架构镜像；剩余 1,737 条类型错全是语料语义类（见 `docs/IMPL_PLAN.md` §6.1）。`@throws` 与 `ErrorSummary.families` 的不相交判定（语料仅 1 处 `@throws`）留到 M4 一起做。
+- 已实现（续）：`baseline.json` 断言（`baseline` 子命令生成 / `--gate baseline` 比对，每个键只许降，只装债务不装规模；`corpus_rev` 不一致只标 stale）、`@throws` × `ErrorSummary` 不相交判定（`throws_mismatch`：声明带 message 而实测无 message → 阻断，声明非 Error 而实测是 Error 形 → 警告）、schema 边角（fragment / `... on` / 一行式 SDL / `input` / `union`）。
+- 未实现：双架构镜像；`--aot` 通不过（`bun build --compile --aot` 触发类型检查，被剩余 1,737 条语料语义类错误拦下，故 `[build] aot` 默认 false 走 `--compile`）；多 operation 的查询只取首个。
 
 ## 依赖
 

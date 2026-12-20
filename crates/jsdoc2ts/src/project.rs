@@ -13,6 +13,7 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]
@@ -109,35 +110,36 @@ struct CallScan<'a> {
 
 impl<'a> Visit<'a> for CallScan<'a> {
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
-        if let Some(init) = &it.init {
-            if let Expression::AwaitExpression(aw) = init {
-                if let Expression::CallExpression(call) = &aw.argument {
-                    if let Expression::Identifier(callee) = &call.callee {
-                        if self.transport.contains(callee.name.as_str()) {
-                            if let Some(Expression::TemplateLiteral(t)) = call.arguments.first().and_then(|a| a.as_expression()) {
-                                let raw = self.src[t.span.start as usize..t.span.end as usize].to_string();
-                                let var = match &it.id {
-                                    BindingPattern::BindingIdentifier(b) => {
-                                        Some(b.name.as_str().to_string())
-                                    }
-                                    _ => None,
-                                };
-                                let (var_end, has_ann) = match &it.id {
-                                    BindingPattern::BindingIdentifier(b) => {
-                                        (b.span.end, it.type_annotation.is_some())
-                                    }
-                                    _ => (0, false),
-                                };
-                                self.out.push(CallSite {
-                                    file: self.rel.to_string(),
-                                    line: line_of(self.src, t.span.start),
-                                    root_var: var,
-                                    op: String::new(),
-                                    query: raw,
-                                    var_end,
-                                    has_annotation: has_ann,
-                                });
-                            }
+        if let Some(Expression::AwaitExpression(aw)) = &it.init {
+            if let Expression::CallExpression(call) = &aw.argument {
+                if let Expression::Identifier(callee) = &call.callee {
+                    if self.transport.contains(callee.name.as_str()) {
+                        if let Some(Expression::TemplateLiteral(t)) =
+                            call.arguments.first().and_then(|a| a.as_expression())
+                        {
+                            let raw =
+                                self.src[t.span.start as usize..t.span.end as usize].to_string();
+                            let var = match &it.id {
+                                BindingPattern::BindingIdentifier(b) => {
+                                    Some(b.name.as_str().to_string())
+                                }
+                                _ => None,
+                            };
+                            let (var_end, has_ann) = match &it.id {
+                                BindingPattern::BindingIdentifier(b) => {
+                                    (b.span.end, it.type_annotation.is_some())
+                                }
+                                _ => (0, false),
+                            };
+                            self.out.push(CallSite {
+                                file: self.rel.to_string(),
+                                line: line_of(self.src, t.span.start),
+                                root_var: var,
+                                op: String::new(),
+                                query: raw,
+                                var_end,
+                                has_annotation: has_ann,
+                            });
                         }
                     }
                 }
@@ -162,7 +164,10 @@ pub fn collect_calls(src: &str, rel: &str, transport: &BTreeSet<String>) -> Vec<
 }
 
 fn line_of(src: &str, offset: u32) -> u32 {
-    src[..(offset as usize).min(src.len())].matches('\n').count() as u32 + 1
+    src[..(offset as usize).min(src.len())]
+        .matches('\n')
+        .count() as u32
+        + 1
 }
 
 /// 解析反引号模板文本：去掉反引号，`${...}` 记为动态。按字节搬，避免切坏 UTF-8。
@@ -247,11 +252,94 @@ pub fn parse_query(text: &str) -> Option<(String, Vec<Node>)> {
     if i >= b.len() || b[i] != b'{' {
         return None;
     }
-    let (nodes, _) = parse_set(b, i)?;
+    // fragment 定义通常写在 operation 之后，必须先扫一遍再解析选择集
+    let frags = scan_fragments(b);
+    let (nodes, _) = parse_set(b, i, &frags, 0)?;
     Some((op, nodes))
 }
 
-fn parse_set(b: &[u8], start: usize) -> Option<(Vec<Node>, usize)> {
+fn is_word(b: u8) -> bool {
+    (b as char).is_alphanumeric() || b == b'_'
+}
+
+/// `fragment Name on Type { ... }` → 名字 → 体起始 `{` 的字节下标。
+fn scan_fragments(b: &[u8]) -> BTreeMap<String, usize> {
+    let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i..].starts_with(b"fragment") {
+            i += 1;
+            continue;
+        }
+        let before_ok = i == 0 || !is_word(b[i - 1]);
+        let after = i + b"fragment".len();
+        let after_ok = after >= b.len() || !is_word(b[after]);
+        if !(before_ok && after_ok) {
+            i += 1;
+            continue;
+        }
+        let mut j = after;
+        while j < b.len() && (b[j] as char).is_whitespace() {
+            j += 1;
+        }
+        let s = j;
+        while j < b.len() && is_word(b[j]) {
+            j += 1;
+        }
+        let name = String::from_utf8_lossy(&b[s..j]).to_string();
+        // 跳过 `on Type`（也兼容省略 `on` 的写法）
+        let guard = j + 200;
+        while j < b.len() && b[j] != b'{' && j < guard {
+            j += 1;
+        }
+        if !name.is_empty() && j < b.len() && b[j] == b'{' {
+            out.insert(name, j);
+            i = j;
+        } else {
+            i = after;
+        }
+    }
+    out
+}
+
+fn skip_directives(b: &[u8], i: &mut usize) {
+    while *i < b.len() && b[*i] == b'@' {
+        *i += 1;
+        while *i < b.len() && is_word(b[*i]) {
+            *i += 1;
+        }
+        while *i < b.len() && (b[*i] as char).is_whitespace() {
+            *i += 1;
+        }
+        if *i < b.len() && b[*i] == b'(' {
+            let mut depth = 0i32;
+            while *i < b.len() {
+                match b[*i] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            *i += 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                *i += 1;
+            }
+        }
+        while *i < b.len() && (b[*i] as char).is_whitespace() {
+            *i += 1;
+        }
+    }
+}
+
+fn parse_set(
+    b: &[u8],
+    start: usize,
+    frags: &BTreeMap<String, usize>,
+    depth: usize,
+) -> Option<(Vec<Node>, usize)> {
     debug_assert_eq!(b[start], b'{');
     let mut i = start + 1;
     let mut nodes: Vec<Node> = Vec::new();
@@ -262,6 +350,62 @@ fn parse_set(b: &[u8], start: usize) -> Option<(Vec<Node>, usize)> {
         }
         if i >= b.len() {
             return None;
+        }
+        // `...` 开头的两种：`... on Type { }` 内联片段、`...Name` 片段展开
+        if b[i..].starts_with(b"...") {
+            i += 3;
+            while i < b.len() && (b[i] as char).is_whitespace() {
+                i += 1;
+            }
+            let s = i;
+            while i < b.len() && is_word(b[i]) {
+                i += 1;
+            }
+            let word = String::from_utf8_lossy(&b[s..i]).to_string();
+            if word == "on" {
+                // 类型条件跳过：字段仍按当前父类型解析，不匹配会落到 missing_field
+                while i < b.len() && (b[i] as char).is_whitespace() {
+                    i += 1;
+                }
+                while i < b.len() && is_word(b[i]) {
+                    i += 1;
+                }
+                while i < b.len() && (b[i] as char).is_whitespace() {
+                    i += 1;
+                }
+                skip_directives(b, &mut i);
+                if i < b.len() && b[i] == b'{' {
+                    let (sub, next) = parse_set(b, i, frags, depth + 1)?;
+                    nodes.extend(sub);
+                    i = next;
+                } else {
+                    nodes.push(Node {
+                        name: "__dynamic__".to_string(),
+                        dynamic: true,
+                        ..Default::default()
+                    });
+                }
+            } else if let Some(&body) = frags.get(&word) {
+                // 片段体在选择集里展开；循环引用用深度兜住
+                if depth < 8 {
+                    let (sub, _) = parse_set(b, body, frags, depth + 1)?;
+                    nodes.extend(sub);
+                } else {
+                    nodes.push(Node {
+                        name: "__dynamic__".to_string(),
+                        dynamic: true,
+                        ..Default::default()
+                    });
+                }
+            } else {
+                // 未定义的片段：字段集合不可知，按动态处理而不是猜
+                nodes.push(Node {
+                    name: "__dynamic__".to_string(),
+                    dynamic: true,
+                    ..Default::default()
+                });
+            }
+            continue;
         }
         match b[i] {
             b'}' => return Some((nodes, i + 1)),
@@ -378,7 +522,7 @@ fn parse_set(b: &[u8], start: usize) -> Option<(Vec<Node>, usize)> {
             }
         }
         if i < b.len() && b[i] == b'{' {
-            let (sub, next) = parse_set(b, i)?;
+            let (sub, next) = parse_set(b, i, frags, depth + 1)?;
             node.sub = sub;
             i = next;
         }
@@ -415,7 +559,11 @@ pub fn expand(
         *budget -= 1;
         let (ts, d) = ts_of_ref(schema, r, &n.sub, depth, budget, &mut unresolved);
         dynamic |= d;
-        fields.push((n.alias.clone().unwrap_or_else(|| n.name.clone()), ts, r.nullable()));
+        fields.push((
+            n.alias.clone().unwrap_or_else(|| n.name.clone()),
+            ts,
+            r.nullable(),
+        ));
     }
     (fields, unresolved, dynamic)
 }
@@ -476,7 +624,11 @@ fn ts_of_ref(
                 .join("; ");
             (single(format!("{{ {body} }}")), d)
         }
-        _ => (single("any".to_string()), false),
+        Some(schema::Kind::Input) | Some(schema::Kind::Union) => {
+            // input 只出现在变量侧（不进响应）；union 要按 `__typename` 判别才成立。
+            // 两者都不做结构投影，显式给"任意对象"，不落进兜底分支。
+            (single("Record<string, any>".to_string()), false)
+        }
     }
 }
 
@@ -526,7 +678,13 @@ pub fn shape_of(schema: &Schema, site: &CallSite) -> Option<(Shape, usize)> {
 
     // 形状 = 根变量拿到的整个对象：`{ q: Array<{...}> }`（别名保留）
     let (fields, dyn_flag) = if schema.is_object_like(&payload_ty) && !first.sub.is_empty() {
-        let (fields, un, d) = expand(schema, root_type, &[first.clone()], 0, &mut budget);
+        let (fields, un, d) = expand(
+            schema,
+            root_type,
+            std::slice::from_ref(first),
+            0,
+            &mut budget,
+        );
         unresolved.extend(un);
         (fields, d)
     } else if first.sub.is_empty() {

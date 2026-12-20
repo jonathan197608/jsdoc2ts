@@ -87,8 +87,14 @@ budget may only go down over time.
 - Implemented (cont.): L4 projection at call sites (261 of 274 variables get the SDL-derived shape;
   dynamic selections, drifted fields and shapes over 600 chars are skipped) and dotted `@typedef`
   keys nested into objects (the main source of `TS2339`).
-- Not yet: `baseline.json` assertions and the dual-arch image; the remaining 1,737 diagnostics are all
-  corpus-semantic (breakdown in `docs/IMPL_PLAN.md` §6.1).
+- Implemented (cont.): `baseline.json` assertions (`baseline` subcommand to write it, `[gate] baseline` to
+  compare; every key may only go down, only debt is baselined, a differing `corpus_rev` marks the file stale
+  instead of failing), `@throws` vs `ErrorSummary` disjointness (`throws_mismatch`: declared with a message but
+  observed without one -> block; declared non-`Error` but observed `Error`-shaped -> warn), and the schema
+  edge cases (fragments / `... on` / one-line SDL / `input` / `union`).
+- Not yet: the dual-arch image; `--aot` does not pass (`bun build --compile --aot` runs a type check and the
+  remaining 1,737 corpus-semantic diagnostics stop it, so `[build] aot` defaults to false and uses `--compile`);
+  multi-operation documents still only use the first operation.
 
 ## Requirements
 

@@ -157,6 +157,10 @@ pub struct Gate {
     pub bun: String,
     #[serde(default)]
     pub allow_builtin: Vec<String>,
+    /// 债务基线文件（相对 `jsdoc2ts.toml` 所在目录）。空 = 不做基线比对。
+    /// 文件放语料仓，schema 由工具仓定义（`docs/BASELINE.md`）。
+    #[serde(default)]
+    pub baseline: String,
 }
 
 impl Default for Gate {
@@ -165,6 +169,7 @@ impl Default for Gate {
             mode: default_mode(),
             bun: default_bun(),
             allow_builtin: Vec::new(),
+            baseline: String::new(),
         }
     }
 }
@@ -187,7 +192,8 @@ impl Config {
     /// 从文件读配置；`root` 相对语料仓根（`jsdoc2ts.toml` 所在目录）解析。
     pub fn load(path: &Path) -> Result<(Self, PathBuf), ConfigError> {
         let raw = std::fs::read_to_string(path).map_err(|e| ConfigError::Io(path.into(), e))?;
-        let cfg: Config = toml::from_str(&raw).map_err(|e| ConfigError::Toml(path.into(), e))?;
+        let cfg: Config =
+            toml::from_str(&raw).map_err(|e| ConfigError::Toml(path.into(), Box::new(e)))?;
         let base = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         Ok((cfg, base))
     }
@@ -206,7 +212,7 @@ impl Config {
 #[derive(Debug)]
 pub enum ConfigError {
     Io(PathBuf, std::io::Error),
-    Toml(PathBuf, toml::de::Error),
+    Toml(PathBuf, Box<toml::de::Error>),
 }
 
 impl std::fmt::Display for ConfigError {

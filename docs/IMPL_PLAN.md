@@ -1,4 +1,4 @@
-# jsdoc2ts 实施方案 v9.9
+# jsdoc2ts 实施方案 v10.0
 
 > 规则书：`TYPING_DISCIPLINE.md` v2.4（已定稿）。本文只给结论。
 > 规模：新写 ≈4,900 行 / 改造 ≈1,600 行；56.5 人日（含 1.5 人日开工前置）。语料为纯 JS（433 文件），无 `package.json`、无外部依赖、100% 别名 import。
@@ -448,12 +448,17 @@ git -C \\<corpus-repo> rev-parse HEAD > D:\corpus\.corpus-rev
 19. `apply` 走**文本补丁**而非 AST 重打印（`oxc_codegen`/`oxc_traverse` 本机 registry 只有 0.149，无 0.158）：按 AST 字节偏移插删，因此 `Slot` 带 `insert_at` + `insert_before`（参数插 pattern 末尾、默认参数插 `AssignmentPattern.left` 之后、rest 插 `argument` 之后、返回插 `body.span.start` 之前）。
 20. `async` 函数返回一律包 `Promise<T>`（`undefined` → `Promise<void>`）；箭头形参一律显式 `any`、无括号单参补括号——两条都是为了过 `tsc`，已写进 §6.1。
 
+21. `baseline.json` 断言落地：语义是**每个键只许降**，只装债务（`problems.*` / `errors.*` / `debt.rows` / `projection.unresolved` / `projection.missing_field` / `malformed_jsdoc_type` / `union_incoherent`），不装规模（`files` / `slots` 不入基线，语料增长不判红）。新增键从 0 起算，于是"新加一类检查"必然首次判红——这是有意的，逼一次显式刷新。`corpus_rev` 双方非空且不等时只标 `stale` 不判红（外带同步的常态）。格式见 `docs/BASELINE.md`。
+22. `@throws` 与 `ErrorSummary.families` 的不相交判定按"声明 vs 实测"两级：声明带 message（`Error` 子类/业务错误）而函数实测抛的都没有 message → block；声明 `string` 等非 Error 而实测已是 Error 形 → warn；原生 `Error` 与业务类互换不报（误报成本高、修法不同）。
+
 待办（进 M4）：
 1. ~~oxc `=0.158.0` 在 1.97.1 上的首次 `cargo build`~~ **已通过**。
-2. `_host.ts` 注入形态 **已定死**（`_entry.ts` 首行 import + `globalThis` 兜底），待 `bun build --compile --aot` 真二进制实测。
+2. `_host.ts` 注入形态 **已定死**（`_entry.ts` 首行 import + `globalThis` 兜底）；`--aot` 真二进制实测 **未通**：`bun build --compile --aot` 会触发类型检查，被语料剩余 tsc 残量拦下，故 `[build] aot` 默认 false 走 `--compile`（不做类型检查）。通 AOT 的前提是先清语料，属⑦。
 3. ~~L4 投影接进 `apply`~~ **已做**（273/286 调用点，见 §6.1 ⑤）：形状挂在调用点变量上，传输层返回 `any`；`@typedef` 点号键已还原成嵌套。剩余 `TS2339` 449 条是语料 JSDoc 与代码真不一致。
-4. `check` / `build` 子命令（仍 exit 2 占位）；`build` 编排 + 双架构镜像 + `baseline.json` 断言。
-5. `@throws` 与 `ErrorSummary.families` 的不相交判定（语料仅 1 处 `@throws`，与 M3 发射一起做）。
+4. `check` / `build` 子命令 **已实现**（不再是 exit 2 占位）；`baseline.json` 断言 **已做**（`baseline` 子命令 + `[gate] baseline`）；双架构镜像 **未做**。
+5. ~~`@throws` 与 `ErrorSummary.families` 不相交判定~~ **已做**（见已定 22，语料实测 0 命中——语料只有 1 处 `@throws` 且与抛错一致）。
+6. schema/查询边角：fragment 定义与 `...Spread` / `... on T {}` 内联、一行式 SDL（`type X { a: String b: Int }`）、`input`/`union` 显式化 **已支持**；循环片段靠 `depth<8` 兜住；未定义片段降级 `dynamic`。仍未支持：多 operation 只取首个。
+7. 工程门禁：CI 已加 `cargo fmt --all -- --check` 与 `cargo clippy --all-targets -- -D warnings`（本地 clippy 已清零）。
 
 ---
-变更：v9.8 L4 投影发射 + 点号键嵌套 + 空对象 `Record`（`tsc` 3,015 → 1,584）；v9.7 `check`/`build` 编排落地 + `--compile`⇒`--check` 订正 + 解构形参/空字面量两类注释修正；v9.6 M3 `apply` 落地 + §6.1 实测（文本补丁路线、入口目录展开、载荷洗成 `Record<string, any>`、`tsc` 残留按类归因）；v9.5 R42′ 四件；v9.4 具名类型三分类 + `[types] opaque`；v9.3 投影口径；v9.2 回填 P0 四探针实测 + `_host.ts` 注入订正 + 0.158 破坏点 + M0 骨架落地；v9.1 开工前置 + 子进程契约；v9 结论化；v8 import 自动归一；v7 语料路径与别名实测；v6 三条冻结检查 fail-close；v5 语料无依赖；v4 结论化；v3 单路径 `cargo install` + 2 包；v2 cargo 子命令 + bun 编排；v1 subtree/vendor + 48 人日。
+变更：v10.0 `baseline` 门禁 + `throws_mismatch` + schema 边角（fragment/一行式/input）+ CI 加 fmt/clippy；v9.8 L4 投影发射 + 点号键嵌套 + 空对象 `Record`（`tsc` 3,015 → 1,584）；v9.7 `check`/`build` 编排落地 + `--compile`⇒`--check` 订正 + 解构形参/空字面量两类注释修正；v9.6 M3 `apply` 落地 + §6.1 实测（文本补丁路线、入口目录展开、载荷洗成 `Record<string, any>`、`tsc` 残留按类归因）；v9.5 R42′ 四件；v9.4 具名类型三分类 + `[types] opaque`；v9.3 投影口径；v9.2 回填 P0 四探针实测 + `_host.ts` 注入订正 + 0.158 破坏点 + M0 骨架落地；v9.1 开工前置 + 子进程契约；v9 结论化；v8 import 自动归一；v7 语料路径与别名实测；v6 三条冻结检查 fail-close；v5 语料无依赖；v4 结论化；v3 单路径 `cargo install` + 2 包；v2 cargo 子命令 + bun 编排；v1 subtree/vendor + 48 人日。

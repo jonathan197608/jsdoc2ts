@@ -2,9 +2,10 @@
 
 use std::fmt;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Ty {
     /// ⊥
+    #[default]
     Unknown,
     Str,
     Num,
@@ -25,12 +26,6 @@ pub enum Ty {
     /// JSDoc 里出现的具名类型（`Route`、`BizErr`），由 @typedef 或投影裁决
     Named(String),
     Conflict(String),
-}
-
-impl Default for Ty {
-    fn default() -> Self {
-        Ty::Unknown
-    }
 }
 
 impl Ty {
@@ -90,9 +85,7 @@ pub fn join(a: &Ty, b: &Ty) -> Ty {
         (x, Ty::Null) | (Ty::Null, x) => opt_of(x),
         (x, Ty::Undefined) | (Ty::Undefined, x) => opt_of(x),
         (Ty::Opt(x), y) | (y, Ty::Opt(x)) => {
-            if matches!(y, Ty::Null | Ty::Undefined) {
-                Ty::Opt(x.clone())
-            } else if covers(&Ty::Opt(x.clone()), y) {
+            if matches!(y, Ty::Null | Ty::Undefined) || covers(&Ty::Opt(x.clone()), y) {
                 Ty::Opt(x.clone())
             } else {
                 Ty::Opt(Box::new(join(x, y)))
@@ -187,7 +180,10 @@ pub fn classify_union(arms: &[Ty]) -> UnionClass {
             })
             .collect();
         for d in DISCRIMINATORS {
-            let tys: Vec<&Ty> = objs.iter().filter_map(|f| f.iter().find(|(k, _)| k == d).map(|(_, t)| t)).collect();
+            let tys: Vec<&Ty> = objs
+                .iter()
+                .filter_map(|f| f.iter().find(|(k, _)| k == d).map(|(_, t)| t))
+                .collect();
             if tys.len() == objs.len() {
                 let first = tys[0];
                 if tys.iter().any(|t| *t != first) {
@@ -302,17 +298,16 @@ pub fn parse_jsdoc(raw: &str) -> Ty {
         return parse_jsdoc(inner);
     }
     // 残留的分号/逗号
-    let s = s
-        .trim_matches(|c: char| c == ',' || c == ';')
-        .trim();
+    let s = s.trim_matches(|c: char| c == ',' || c == ';').trim();
 
     // 泛型
     if let Some((head, args)) = split_generic(s) {
-        let inner: Vec<Ty> = split_top(args, ',').iter().map(|a| parse_jsdoc(a)).collect();
+        let inner: Vec<Ty> = split_top(args, ',')
+            .iter()
+            .map(|a| parse_jsdoc(a))
+            .collect();
         return match head.as_str() {
-            "Array" | "array" | "ReadonlyArray" => {
-                Ty::Array(Box::new(join_all(inner)))
-            }
+            "Array" | "array" | "ReadonlyArray" => Ty::Array(Box::new(join_all(inner))),
             "Promise" | "Thenable" => join_all(inner),
             "Record" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
             "Object" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),

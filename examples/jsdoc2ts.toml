@@ -45,6 +45,9 @@ opaque = []
 mode = "strict"
 bun = "bun"
 allow_builtin = []
+# 债务基线（放语料仓，格式见 docs/BASELINE.md）。留空 = 不比对；
+# 填了但文件不存在会 exit 2。生成：cargo jsdoc2ts baseline --config <本文件>
+baseline = ""
 
 [apply]
 # 相对本配置文件所在目录解析

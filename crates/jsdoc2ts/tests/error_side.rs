@@ -82,7 +82,11 @@ export async function main(req) {
     let proto = count(src, ProblemKind::ErrorProtocolCompare, None);
     assert!(proto >= 1, "应至少抓到 typeof 守卫，实际 {proto}");
     assert_eq!(
-        count(src, ProblemKind::ErrorProtocolCompare, Some(Severity::Block)),
+        count(
+            src,
+            ProblemKind::ErrorProtocolCompare,
+            Some(Severity::Block)
+        ),
         proto
     );
 }
@@ -170,11 +174,100 @@ export async function main(req) {
 }
 "#;
     assert_eq!(
-        count(src, ProblemKind::ErrorProtocolCompare, Some(Severity::Block)),
+        count(
+            src,
+            ProblemKind::ErrorProtocolCompare,
+            Some(Severity::Block)
+        ),
         0
     );
     assert_eq!(
         count(src, ProblemKind::ErrorProtocolCompare, Some(Severity::Warn)),
         1
     );
+}
+
+#[test]
+fn declared_error_but_throws_string_blocks() {
+    let src = r#"
+/**
+ * @throws {Error} 参数缺失
+ */
+export function read(req) {
+    if (!req.a) throw "缺少参数";
+}
+"#;
+    assert_eq!(
+        count(src, ProblemKind::ThrowsMismatch, Some(Severity::Block)),
+        1
+    );
+}
+
+#[test]
+fn declared_error_and_throws_error_is_clean() {
+    let src = r#"
+/**
+ * @throws {Error} 参数缺失
+ */
+export function read(req) {
+    if (!req.a) throw new Error("缺少参数");
+}
+"#;
+    assert_eq!(count(src, ProblemKind::ThrowsMismatch, None), 0);
+}
+
+#[test]
+fn declared_string_but_throws_error_warns() {
+    let src = r#"
+/**
+ * @throws {string} 参数缺失
+ */
+export function read(req) {
+    if (!req.a) throw new Error("缺少参数");
+}
+"#;
+    assert_eq!(
+        count(src, ProblemKind::ThrowsMismatch, Some(Severity::Warn)),
+        1
+    );
+}
+
+#[test]
+fn business_error_class_is_message_bearing_in_both_directions() {
+    let src = r#"
+/**
+ * @throws {Error} 业务错
+ */
+export function read(req) {
+    throw new BizError("x");
+}
+"#;
+    // 原生 Error 与业务错误类互换不算不相交
+    assert_eq!(count(src, ProblemKind::ThrowsMismatch, None), 0);
+}
+
+#[test]
+fn no_throws_tag_means_no_judgement() {
+    let src = r#"
+export function read(req) {
+    throw "缺少参数";
+}
+"#;
+    assert_eq!(count(src, ProblemKind::ThrowsMismatch, None), 0);
+}
+
+#[test]
+fn declared_is_reported_on_the_fn_summary() {
+    let src = r#"
+/**
+ * @throws {Error} 参数缺失
+ */
+export function read(req) {
+    throw "缺少参数";
+}
+"#;
+    let f = error::analyze_source("t.js", src);
+    assert_eq!(f.fns.len(), 1);
+    assert_eq!(f.fns[0].declared.len(), 1);
+    assert!(!f.fns[0].has_message);
 }

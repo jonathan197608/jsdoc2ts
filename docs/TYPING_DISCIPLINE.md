@@ -222,7 +222,7 @@ enum Ty {
 3. **`${fields}` 动态选择集**：停止下降，不猜。
 4. **对象不伪造结构名**：schema 名 ≠ 投影名。
 
-**已知缺口**（显式记录）：嵌套别名（语料 0 例）、fragment/`... on`（未支持，报 `Unresolved`）、一行式 SDL、`input` 跳过、多 operation 只取首个。
+**已知缺口**（显式记录）：嵌套别名（语料 0 例）；多 operation 只取首个。已补齐（v10.0）：fragment 定义与 `...Spread` / `... on T {}`、一行式 SDL（`type X { a: String b: Int }`）、`input`/`union` 显式化（不再落兜底分支）。
 
 ## 6. 门禁（`.ts` 只有一条命令）
 

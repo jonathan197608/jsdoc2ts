@@ -87,11 +87,17 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
                     default,
                 });
             }
-        } else if let Some(rest) = line.strip_prefix("@returns").or_else(|| line.strip_prefix("@return")) {
+        } else if let Some(rest) = line
+            .strip_prefix("@returns")
+            .or_else(|| line.strip_prefix("@return"))
+        {
             let (ty, typed) = parse_type_head(rest);
             doc.returns = Some(ty);
             doc.returns_typed = typed;
-        } else if let Some(rest) = line.strip_prefix("@throws").or_else(|| line.strip_prefix("@throw")) {
+        } else if let Some(rest) = line
+            .strip_prefix("@throws")
+            .or_else(|| line.strip_prefix("@throw"))
+        {
             let (ty, typed) = parse_type_head(rest);
             doc.throws.push(if typed {
                 ty.render()
@@ -102,32 +108,37 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
             let (ty, _) = parse_type_head(rest);
             let name = rest
                 .split_whitespace()
-                .filter(|w| !w.starts_with('{'))
-                .next()
+                .find(|w| !w.starts_with('{'))
                 .unwrap_or("")
                 .to_string();
             if !name.is_empty() {
                 doc.typedefs.insert(name.clone(), ty);
                 pending_typedef = Some(name);
             }
-        } else if let Some(rest) = line.strip_prefix("@property").or_else(|| line.strip_prefix("@prop")) {
+        } else if let Some(rest) = line
+            .strip_prefix("@property")
+            .or_else(|| line.strip_prefix("@prop"))
+        {
             if let Some(td) = &pending_typedef {
                 let (ty, _) = parse_type_head(rest);
                 let name = rest
                     .split_whitespace()
-                    .filter(|w| !w.starts_with('{'))
-                    .next()
+                    .find(|w| !w.starts_with('{'))
                     .unwrap_or("")
                     .to_string();
                 if !name.is_empty() {
                     if let Some(Ty::AnyObj) | Some(Ty::Unknown) = doc.typedefs.get(td) {
-                        doc.typedefs.insert(td.clone(), Ty::Obj(vec![(name.clone(), ty)]));
+                        doc.typedefs
+                            .insert(td.clone(), Ty::Obj(vec![(name.clone(), ty)]));
                     } else if let Some(Ty::Obj(fields)) = doc.typedefs.get_mut(td) {
                         fields.push((name, ty));
                     }
                 }
             }
-        } else if let Some(rest) = line.strip_prefix("@function").or_else(|| line.strip_prefix("@func")) {
+        } else if let Some(rest) = line
+            .strip_prefix("@function")
+            .or_else(|| line.strip_prefix("@func"))
+        {
             doc.function_name = rest.split_whitespace().next().map(|s| s.to_string());
             if let Some(n) = &doc.function_name {
                 if n.chars().all(|c| c.is_ascii_digit()) {
@@ -145,7 +156,11 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
 fn parse_param_tag(rest: &str) -> (Ty, bool, String, bool, Option<String>) {
     let (raw_ty, tail) = take_type_prefix(rest);
     let typed = !raw_ty.is_empty();
-    let ty = if typed { parse_jsdoc(&raw_ty) } else { Ty::Unknown };
+    let ty = if typed {
+        parse_jsdoc(&raw_ty)
+    } else {
+        Ty::Unknown
+    };
     let typed = typed && !ty.is_unknown();
     let mut name_raw = tail.split_whitespace().next().unwrap_or("").to_string();
     let mut optional = false;

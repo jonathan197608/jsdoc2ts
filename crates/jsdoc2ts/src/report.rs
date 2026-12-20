@@ -26,6 +26,8 @@ pub enum ProblemKind {
     NonErrorThrow,
     /// 依赖"错误是字符串"的 `typeof`/字面量比较/`String(e)`/模板插值
     ErrorProtocolCompare,
+    /// 函数 JSDoc 的 `@throws` 与实测抛出族不相交（声明可读 message，实测只抛字符串）
+    ThrowsMismatch,
 }
 
 impl ProblemKind {
@@ -47,6 +49,7 @@ impl ProblemKind {
             ProblemKind::UnnormalizedBoundary => "unnormalized_boundary",
             ProblemKind::NonErrorThrow => "non_error_throw",
             ProblemKind::ErrorProtocolCompare => "error_protocol_compare",
+            ProblemKind::ThrowsMismatch => "throws_mismatch",
         }
     }
 
@@ -57,6 +60,7 @@ impl ProblemKind {
             ProblemKind::UnnormalizedBoundary
                 | ProblemKind::NonErrorThrow
                 | ProblemKind::ErrorProtocolCompare
+                | ProblemKind::ThrowsMismatch
         )
     }
 
@@ -164,6 +168,9 @@ pub struct FnErrSummary {
     pub caught: bool,
     pub families: String,
     pub has_message: bool,
+    /// 函数 JSDoc 里声明的 `@throws` 类型名（原文，未归一）
+    #[serde(default)]
+    pub declared: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -211,7 +218,13 @@ pub struct ErrorFile {
 
 impl ErrorFile {
     /// 多文件合并：计数相加，清单拼接。
-    pub fn merge_into(self, stats: &mut ErrorStats, fns: &mut Vec<FnErrSummary>, out: &mut Vec<(String, Finding)>, file: &str) {
+    pub fn merge_into(
+        self,
+        stats: &mut ErrorStats,
+        fns: &mut Vec<FnErrSummary>,
+        out: &mut Vec<(String, Finding)>,
+        file: &str,
+    ) {
         stats.throws += self.stats.throws;
         stats.throw_error += self.stats.throw_error;
         stats.throw_string += self.stats.throw_string;
@@ -317,7 +330,6 @@ impl SlotMetrics {
             + "\n"
             + &self.arrow.line("  arrow")
     }
-
 }
 
 fn pct(a: usize, b: usize) -> f64 {
@@ -373,7 +385,7 @@ pub struct DebtRow {
     pub boundary: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Report {
     /// 语料仓版本标记（`.corpus-rev`），缺省为空
     pub corpus_rev: String,
@@ -404,8 +416,7 @@ impl Report {
     /// 冻结检查命中，或错误侧严重度为 Block —— strict 下都退 1。
     pub fn has_blocking(&self) -> bool {
         self.problems.iter().any(|p| {
-            p.kind.is_fail_close()
-                || (p.kind.is_error_side() && p.severity == Severity::Block)
+            p.kind.is_fail_close() || (p.kind.is_error_side() && p.severity == Severity::Block)
         })
     }
 
@@ -457,11 +468,7 @@ impl Report {
                 }
             }
             for k in kinds {
-                let n = self
-                    .problems
-                    .iter()
-                    .filter(|p| p.kind.code() == k)
-                    .count();
+                let n = self.problems.iter().filter(|p| p.kind.code() == k).count();
                 let warn = self
                     .problems
                     .iter()
@@ -477,10 +484,7 @@ impl Report {
                 }
             }
         }
-        s.push_str(&format!(
-            "errors: {}\n",
-            self.errors.line()
-        ));
+        s.push_str(&format!("errors: {}\n", self.errors.line()));
         s
     }
 }

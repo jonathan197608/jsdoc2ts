@@ -23,15 +23,24 @@ fn primitives_and_arrays() {
 fn nested_generics() {
     assert_eq!(p("{Array<Array<string>>}").render(), "string[][]");
     assert_eq!(p("{Promise<Order>}").render(), "Order");
-    assert_eq!(p("{Record<string, number>}").render(), "Record<string, number>");
-    assert_eq!(p("{Object<string,Array<string>>}").render(), "Record<string, string[]>");
+    assert_eq!(
+        p("{Record<string, number>}").render(),
+        "Record<string, number>"
+    );
+    assert_eq!(
+        p("{Object<string,Array<string>>}").render(),
+        "Record<string, string[]>"
+    );
     // `Array.<Object>` 这类旧写法
     assert_eq!(p("{Array.<Object>}").render(), "Record<string, any>[]");
 }
 
 #[test]
 fn inline_object_literal() {
-    assert_eq!(p("{{a: string, b?: number}}").render(), "{ a: string; b: number }");
+    assert_eq!(
+        p("{{a: string, b?: number}}").render(),
+        "{ a: string; b: number }"
+    );
     assert_eq!(p("{{success: boolean}}").render(), "{ success: boolean }");
 }
 

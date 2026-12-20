@@ -83,7 +83,10 @@ impl Schema {
     }
 
     pub fn is_object_like(&self, name: &str) -> bool {
-        matches!(self.kind_of(name), Some(Kind::Object) | Some(Kind::Interface))
+        matches!(
+            self.kind_of(name),
+            Some(Kind::Object) | Some(Kind::Interface)
+        )
     }
 }
 
@@ -143,7 +146,11 @@ pub fn parse(src: &str) -> Schema {
 
         if let Some((name, kind, depth)) = cur.clone() {
             if line.starts_with('}') {
-                cur = if depth > 0 { Some((name, kind, depth - 1)) } else { None };
+                cur = if depth > 0 {
+                    Some((name, kind, depth - 1))
+                } else {
+                    None
+                };
                 continue;
             }
             match kind {
@@ -201,14 +208,19 @@ pub fn parse(src: &str) -> Schema {
                 }
                 let kind = kind_of_kw(head).unwrap();
                 schema.types.entry(name.clone()).or_default().kind = Some(kind);
+                // 一行式声明：`type X { a: String b: Int }` / `enum E { A B }`
+                if let (Some(ob), Some(cb)) = (line.find('{'), line.rfind('}')) {
+                    if cb > ob {
+                        fill_inline(&mut schema, &name, kind, &line[ob + 1..cb]);
+                        continue;
+                    }
+                }
                 if line.ends_with('{') {
                     cur = Some((name, kind, 0));
                 }
             }
-            "schema" => {
-                if line.ends_with('{') {
-                    cur = Some((String::new(), Kind::Object, 0));
-                }
+            "schema" if line.ends_with('{') => {
+                cur = Some((String::new(), Kind::Object, 0));
             }
             _ => {}
         }
@@ -241,6 +253,119 @@ fn scan_schema_block(src: &str) -> Vec<(String, String)> {
             }
             if let Some((k, v)) = line.split_once(':') {
                 out.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// 一行式类型体：`type X { a: String b: Int }` 的 `{ ... }` 内部。
+fn fill_inline(schema: &mut Schema, name: &str, kind: Kind, body: &str) {
+    match kind {
+        Kind::Enum => {
+            let vals: Vec<String> = body
+                .split_whitespace()
+                .filter(|v| !v.starts_with('@'))
+                .map(|v| v.to_string())
+                .collect();
+            if let Some(t) = schema.types.get_mut(name) {
+                t.values.extend(vals);
+            }
+        }
+        _ => {
+            for raw in split_fields(body) {
+                if let Some((fname, tref)) = parse_field(&raw) {
+                    let t = schema.types.entry(name.to_string()).or_default();
+                    if !t.fields.contains_key(&fname) {
+                        t.order.push(fname.clone());
+                    }
+                    t.fields.insert(fname, tref);
+                }
+            }
+        }
+    }
+}
+
+/// 把一行里的多个字段拆开：字段名[参数]: 类型 [@指令]，字段之间只靠空白分隔。
+fn split_fields(body: &str) -> Vec<String> {
+    let b = body.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        while i < b.len() && ((b[i] as char).is_whitespace() || b[i] == b',') {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let start = i;
+        let mut depth = 0i32;
+        let mut seen_colon = false;
+        let mut type_seen = false;
+        while i < b.len() {
+            let c = b[i] as char;
+            match c {
+                '(' => {
+                    depth += 1;
+                    i += 1;
+                }
+                ')' => {
+                    depth -= 1;
+                    i += 1;
+                }
+                ':' if depth == 0 && !seen_colon => {
+                    seen_colon = true;
+                    i += 1;
+                }
+                // 类型后面继续写 `@指令` 或换字段
+                '@' if depth == 0 && type_seen => break,
+                c if c.is_whitespace() && depth == 0 => {
+                    // `name: Type` 冒号后、类型前的空白不算字段结束
+                    if type_seen {
+                        break;
+                    }
+                    i += 1;
+                }
+                _ => {
+                    if seen_colon {
+                        type_seen = true;
+                    }
+                    i += 1;
+                }
+            }
+        }
+        let chunk = body[start..i].trim().to_string();
+        if !chunk.is_empty() {
+            out.push(chunk);
+        }
+        // 跳过紧跟的指令（`@deprecated(reason: "...")`），它们不参与投影
+        while i < b.len() && (b[i] as char).is_whitespace() {
+            i += 1;
+        }
+        while i < b.len() && b[i] == b'@' {
+            i += 1;
+            while i < b.len() && ((b[i] as char).is_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            if i < b.len() && b[i] == b'(' {
+                let mut d = 0i32;
+                while i < b.len() {
+                    match b[i] {
+                        b'(' => d += 1,
+                        b')' => {
+                            d -= 1;
+                            if d == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            while i < b.len() && (b[i] as char).is_whitespace() {
+                i += 1;
             }
         }
     }

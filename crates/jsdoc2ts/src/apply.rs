@@ -18,10 +18,10 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{walk, Visit};
 use oxc_span::{GetSpan, SourceType};
 
+use crate::config::{Apply, Config};
 use crate::corpus;
 use crate::jsdoc;
 use crate::slots;
-use crate::config::{Apply, Config};
 use crate::slots::{SlotKind, Source};
 
 #[derive(Debug, Default)]
@@ -76,6 +76,7 @@ fn apply_edits(src: &str, mut edits: Vec<Edit>) -> String {
 }
 
 /// 单文件改写：输入原文 + 该文件的槽报告，输出 `.ts` 文本。
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     rel: &str,
     src: &str,
@@ -135,10 +136,7 @@ pub fn render(
     };
     arrows.visit_program(&ret.program);
     let mut empties: Vec<(u32, String)> = Vec::new();
-    EmptyInitScan {
-        out: &mut empties,
-    }
-    .visit_program(&ret.program);
+    EmptyInitScan { out: &mut empties }.visit_program(&ret.program);
     for (at, text) in empties {
         annotations += 1;
         edits.push(Edit {
@@ -149,12 +147,24 @@ pub fn render(
     }
     for (start, end, wrap) in &arrows.out {
         if *wrap {
-            edits.push(Edit { start: *start, end: *start, text: "(".to_string() });
+            edits.push(Edit {
+                start: *start,
+                end: *start,
+                text: "(".to_string(),
+            });
             annotations += 1;
-            edits.push(Edit { start: *end, end: *end, text: ": any)".to_string() });
+            edits.push(Edit {
+                start: *end,
+                end: *end,
+                text: ": any)".to_string(),
+            });
         } else {
             annotations += 1;
-            edits.push(Edit { start: *end, end: *end, text: ": any".to_string() });
+            edits.push(Edit {
+                start: *end,
+                end: *end,
+                text: ": any".to_string(),
+            });
         }
     }
     // ② L4 投影：`const resp = await graphql(`...`)` 的变量直接拿 SDL 展开出来的形状
@@ -296,7 +306,8 @@ struct ImportScan {
 impl<'a> Visit<'a> for ImportScan {
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
         let v = it.source.value.as_str().unwrap_or("").to_string();
-        self.out.push(((it.source.span.start, it.source.span.end), v));
+        self.out
+            .push(((it.source.span.start, it.source.span.end), v));
         walk::walk_import_declaration(self, it);
     }
 
@@ -311,7 +322,10 @@ impl<'a> Visit<'a> for ImportScan {
 
 /// `routes/72.js` + `js/lib_a.js` → `../js/lib_a`
 fn relative_spec(from: &str, target: &str) -> String {
-    let from_dir: Vec<&str> = from.split('/').collect::<Vec<_>>()[..].split_last().map(|(_, d)| d.to_vec()).unwrap_or_default();
+    let from_dir: Vec<&str> = from.split('/').collect::<Vec<_>>()[..]
+        .split_last()
+        .map(|(_, d)| d.to_vec())
+        .unwrap_or_default();
     let to: Vec<&str> = target.split('/').collect();
     let to_file = to.last().copied().unwrap_or(target);
     let to_stem = to_file.rsplit_once('.').map(|(a, _)| a).unwrap_or(to_file);
@@ -361,7 +375,10 @@ fn render_host(cfg: &Apply) -> String {
     s.push_str("}\n\nexport {};\n\n");
     s.push_str("const g = globalThis as any;\n");
     for g in &cfg.host_globals {
-        let _ = writeln!(s, "g.{g} ??= (...args: any[]) => {{ throw new Error(\"{g} 未由宿主注入\"); }};");
+        let _ = writeln!(
+            s,
+            "g.{g} ??= (...args: any[]) => {{ throw new Error(\"{g} 未由宿主注入\"); }};"
+        );
     }
     s
 }
@@ -381,7 +398,15 @@ fn exported_names(src: &str) -> Vec<String> {
             }
         }
         let mut kind = "";
-        for kw in ["function ", "const ", "let ", "var ", "class ", "interface ", "type "] {
+        for kw in [
+            "function ",
+            "const ",
+            "let ",
+            "var ",
+            "class ",
+            "interface ",
+            "type ",
+        ] {
             if src[j..].starts_with(kw) {
                 kind = kw;
                 break;
@@ -468,7 +493,11 @@ fn sanitize(
         Ty::Array(x) => Ty::Array(Box::new(sanitize(x, typedefs, opaque))),
         Ty::Opt(x) => Ty::Opt(Box::new(sanitize(x, typedefs, opaque))),
         Ty::Rec(x) => Ty::Rec(Box::new(sanitize(x, typedefs, opaque))),
-        Ty::Obj(fs) => Ty::Obj(fs.iter().map(|(k, v)| (k.clone(), sanitize(v, typedefs, opaque))).collect()),
+        Ty::Obj(fs) => Ty::Obj(
+            fs.iter()
+                .map(|(k, v)| (k.clone(), sanitize(v, typedefs, opaque)))
+                .collect(),
+        ),
         Ty::Union(xs) => Ty::Union(xs.iter().map(|x| sanitize(x, typedefs, opaque)).collect()),
         Ty::Fn(args, ret) => Ty::Fn(
             args.iter().map(|a| sanitize(a, typedefs, opaque)).collect(),
@@ -598,7 +627,8 @@ fn render_nodes(s: &mut String, m: &BTreeMap<String, Node>, depth: usize) {
     }
 }
 
-fn render_tsconfig() -> String {    "{\n\
+fn render_tsconfig() -> String {
+    "{\n\
      \x20 // 由 jsdoc2ts 生成：out/ts 是纯中间产物，只用来做类型检查/编译\n\
      \x20 \"compilerOptions\": {\n\
      \x20   \"target\": \"ESNext\",\n\
@@ -612,14 +642,21 @@ fn render_tsconfig() -> String {    "{\n\
      \x20 },\n\
      \x20 \"include\": [\"**/*.ts\"]\n\
      }\n"
-        .to_string()
+    .to_string()
 }
 
 /// 跑整轮 apply：读配置 → 逐文件改写 → 写 `out/ts` + 三个生成物。
-pub fn run(config_path: &Path, out_dir: Option<&Path>) -> Result<ApplyReport, Box<dyn std::error::Error>> {
+pub fn run(
+    config_path: &Path,
+    out_dir: Option<&Path>,
+) -> Result<ApplyReport, Box<dyn std::error::Error>> {
     let (cfg, base) = Config::load(config_path)?;
     let root = cfg.corpus_root(&base);
-    let entries: Vec<(String, String)> = cfg.entry.iter().map(|e| (e.path.clone(), e.kind.clone())).collect();
+    let entries: Vec<(String, String)> = cfg
+        .entry
+        .iter()
+        .map(|e| (e.path.clone(), e.kind.clone()))
+        .collect();
     let files = corpus::collect(&root, &entries, &cfg.libs.roots, &cfg.alias);
 
     let out = match out_dir {
@@ -628,7 +665,8 @@ pub fn run(config_path: &Path, out_dir: Option<&Path>) -> Result<ApplyReport, Bo
     };
     std::fs::create_dir_all(&out)?;
 
-    let transport: std::collections::BTreeSet<String> = cfg.transport.transport_fns.iter().cloned().collect();
+    let transport: std::collections::BTreeSet<String> =
+        cfg.transport.transport_fns.iter().cloned().collect();
     let dsl: std::collections::BTreeSet<String> = cfg.dsl.ctors.iter().cloned().collect();
     let ctx = slots::Ctx {
         transport_fns: &transport,
@@ -678,7 +716,8 @@ pub fn run(config_path: &Path, out_dir: Option<&Path>) -> Result<ApplyReport, Bo
         match std::fs::read_to_string(&p) {
             Ok(s) => Some(crate::schema::parse(&s)),
             Err(e) => {
-                rep.errors.push(format!("projection.schema {}: {e}", p.display()));
+                rep.errors
+                    .push(format!("projection.schema {}: {e}", p.display()));
                 None
             }
         }
@@ -755,15 +794,18 @@ pub fn run(config_path: &Path, out_dir: Option<&Path>) -> Result<ApplyReport, Bo
         .collect();
     rep.missing_types = missing.iter().cloned().collect();
 
-    std::fs::write(out.join("_types.d.ts"), render_types_dts(&typedefs, &missing))?;
+    std::fs::write(
+        out.join("_types.d.ts"),
+        render_types_dts(&typedefs, &missing),
+    )?;
     std::fs::write(out.join("_host.ts"), render_host(&cfg.apply))?;
     // 入口目录 → 实际文件（`[[entry]] path = "routes"` 是目录）
     let entry_files: Vec<(String, String)> = files
         .iter()
         .filter(|f| {
-            entries.iter().any(|(p, _)| {
-                f.rel.starts_with(&format!("{p}/")) || f.rel == *p
-            })
+            entries
+                .iter()
+                .any(|(p, _)| f.rel.starts_with(&format!("{p}/")) || f.rel == *p)
         })
         .map(|f| (f.rel.clone(), String::new()))
         .collect();

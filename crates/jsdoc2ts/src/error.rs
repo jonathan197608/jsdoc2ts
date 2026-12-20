@@ -5,6 +5,9 @@
 //! - `b` 每个函数一个 `ErrorSummary`（位图 OR，代价 O(1)）
 //! - `c` 协议消费点：`typeof === "string"` / 与字面量比较 / `indexOf` / `String(e)` / 模板插值
 //! - `d` `non_error_throw` 分级：边界可达阻断、同文件封闭警告
+//!
+//! 另有一条声明侧判定：函数 JSDoc 的 `@throws` 与实测抛出族**不相交**时报警
+//! （`throws_mismatch`）—— 注释说抛 Error，代码却只抛字符串，比没注释更危险。
 
 use std::collections::BTreeSet;
 
@@ -13,6 +16,7 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 use oxc_syntax::scope::ScopeFlags;
 
+use crate::jsdoc::{self, JsDoc};
 use crate::report::{ErrorFile, Families, Finding, FnErrSummary, ProblemKind, Severity};
 
 /// `throw` 的发射端分类。全部降级为渲染标签，只用于算 `has_message`。
@@ -58,6 +62,46 @@ fn is_native_error(name: &str) -> bool {
     )
 }
 
+/// `@throws` 声明的形态：能带 message 的错误类，还是字符串/自由文本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclFamily {
+    MessageBearing,
+    Plain,
+}
+
+/// `@throws {Error} 参数错` / `@throws BizError` / `@throws string` 一律取首 token。
+fn decl_family(raw: &str) -> DeclFamily {
+    let head = raw
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .split(|c: char| c.is_whitespace() || c == '|' || c == ',')
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
+    let name = head.trim().trim_end_matches('!').trim_end_matches('?');
+    if name.is_empty() {
+        return DeclFamily::Plain;
+    }
+    let ident_like = name
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        .unwrap_or(false)
+        && name.chars().all(|c| {
+            c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.' || c == '<' || c == '>'
+        });
+    if ident_like {
+        // `string`/`boolean`/`number` 这类基元同样没有 message
+        if matches!(name, "string" | "number" | "boolean" | "object" | "unknown") {
+            DeclFamily::Plain
+        } else {
+            DeclFamily::MessageBearing
+        }
+    } else {
+        DeclFamily::Plain
+    }
+}
+
 /// 单文件错误侧分析入口：程序已解析好，这里不再 parse。
 pub fn analyze_file(src: &str, program: &Program<'_>) -> ErrorFile {
     let mut exported: BTreeSet<String> = BTreeSet::new();
@@ -66,9 +110,11 @@ pub fn analyze_file(src: &str, program: &Program<'_>) -> ErrorFile {
     }
     .visit_program(program);
 
+    let docs = jsdoc::scan(src);
     let mut w = ErrWalker {
         src,
         exported: &exported,
+        docs: &docs,
         out: ErrorFile::default(),
         frames: Vec::new(),
         catches: Vec::new(),
@@ -101,6 +147,8 @@ struct Frame {
     throws: usize,
     caught: bool,
     fam: Families,
+    /// 函数 JSDoc 的 `@throws` 原文
+    declared: Vec<String>,
     /// 本函数内「非 Error 抛出」的 (行, 摘要)，分级要等整个文件走完才知道有无 catch
     other: Vec<(u32, String)>,
 }
@@ -116,6 +164,7 @@ struct CatchScope {
 struct ErrWalker<'a, 'e> {
     src: &'a str,
     exported: &'e BTreeSet<String>,
+    docs: &'a [JsDoc],
     out: ErrorFile,
     frames: Vec<Frame>,
     catches: Vec<CatchScope>,
@@ -127,7 +176,11 @@ struct ErrWalker<'a, 'e> {
 impl<'a, 'e> ErrWalker<'a, 'e> {
     fn line(&self, offset: u32) -> u32 {
         let off = (offset as usize).min(self.src.len());
-        self.src.as_bytes()[..off].iter().filter(|b| **b == b'\n').count() as u32 + 1
+        self.src.as_bytes()[..off]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count() as u32
+            + 1
     }
 
     fn catch_param(&self) -> Option<&str> {
@@ -158,7 +211,11 @@ impl<'a, 'e> ErrWalker<'a, 'e> {
         }
         self.out.findings.push(Finding {
             kind: ProblemKind::ErrorProtocolCompare,
-            severity: if block { Severity::Block } else { Severity::Warn },
+            severity: if block {
+                Severity::Block
+            } else {
+                Severity::Warn
+            },
             line,
             detail: if block {
                 format!("{why}：迁移到 Error 后判定恒 false 或用例失效，必须改写")
@@ -166,6 +223,51 @@ impl<'a, 'e> ErrWalker<'a, 'e> {
                 format!("{why}：迁移到 Error 后输出从 \"x\" 变 \"Error: x\"，确认文案未被消费")
             },
         });
+    }
+
+    /// 声明侧判定：`@throws` 指向的族与实测抛出的族**不相交**时报警。
+    ///
+    /// 只认两种情况，避免误报：
+    /// - 声明说抛 Error 类（有 message），实测只抛字符串/对象 → `Block`：调用方读 `.message`
+    ///   会静默拿到 `undefined`，比不写 `@throws` 更危险；
+    /// - 声明说只抛字符串，实测抛的是 Error 类 → `Warn`：注释低调，不会致错。
+    ///
+    /// 原生 Error 与业务错误类之间的互换不算不相交（都是 message 形态），不报。
+    fn judge_declared(&mut self, f: &Frame) {
+        if f.declared.is_empty() {
+            return;
+        }
+        let mut decl_message = false;
+        let mut decl_plain = false;
+        for raw in &f.declared {
+            match decl_family(raw) {
+                DeclFamily::MessageBearing => decl_message = true,
+                DeclFamily::Plain => decl_plain = true,
+            }
+        }
+        let observed_message = f.fam.has_message();
+        let shown = f.declared.join(", ");
+        if decl_message && !observed_message {
+            self.out.findings.push(Finding {
+                kind: ProblemKind::ThrowsMismatch,
+                severity: Severity::Block,
+                line: f.line,
+                detail: format!(
+                    "@throws 声明 `{shown}`，实测抛出族为 `{}`（无 message）→ 阻断：改 throw new Error(...) 或修正注释",
+                    f.fam.label()
+                ),
+            });
+        } else if decl_plain && !decl_message && observed_message && !f.fam.other {
+            self.out.findings.push(Finding {
+                kind: ProblemKind::ThrowsMismatch,
+                severity: Severity::Warn,
+                line: f.line,
+                detail: format!(
+                    "@throws 声明 `{shown}`（非 Error），实测已是 Error 形态 `{}` → 警告：注释需同步",
+                    f.fam.label()
+                ),
+            });
+        }
     }
 
     fn finish(&mut self) {
@@ -195,8 +297,16 @@ impl<'a, 'e> ErrWalker<'a, 'e> {
 
 impl<'a, 'e> Visit<'a> for ErrWalker<'a, 'e> {
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
-        let name = it.id.as_ref().map(|i| i.name.as_str()).unwrap_or("").to_string();
+        let name = it
+            .id
+            .as_ref()
+            .map(|i| i.name.as_str())
+            .unwrap_or("")
+            .to_string();
         let boundary = name == "main" || self.exported.contains(&name);
+        let declared = jsdoc::nearest_before(self.docs, self.src, it.span.start)
+            .map(|i| self.docs[i].throws.clone())
+            .unwrap_or_default();
         self.frames.push(Frame {
             name,
             line: self.line(it.span.start),
@@ -204,6 +314,7 @@ impl<'a, 'e> Visit<'a> for ErrWalker<'a, 'e> {
             throws: 0,
             caught: false,
             fam: Families::default(),
+            declared,
             other: Vec::new(),
         });
         walk::walk_function(self, it, flags);
@@ -214,6 +325,7 @@ impl<'a, 'e> Visit<'a> for ErrWalker<'a, 'e> {
             throws: 0,
             caught: false,
             fam: Families::default(),
+            declared: Vec::new(),
             other: Vec::new(),
         });
         for (line, shown) in f.other.iter() {
@@ -221,6 +333,8 @@ impl<'a, 'e> Visit<'a> for ErrWalker<'a, 'e> {
         }
         if f.throws > 0 {
             self.out.stats.fns_throwable += 1;
+            // 声明侧判定要在 push 之前做：`families` 只是渲染标签，判定另走一遍
+            self.judge_declared(&f);
             self.out.fns.push(FnErrSummary {
                 file: String::new(),
                 name: f.name,
@@ -230,6 +344,7 @@ impl<'a, 'e> Visit<'a> for ErrWalker<'a, 'e> {
                 caught: f.caught,
                 families: f.fam.label(),
                 has_message: f.fam.has_message(),
+                declared: f.declared,
             });
         }
     }
@@ -308,9 +423,10 @@ impl<'a, 'e> Visit<'a> for ErrWalker<'a, 'e> {
         );
         if read_err_field {
             let obj_is_param = match &it.object {
-                Expression::Identifier(id) => {
-                    self.catch_param().map(|p| p == id.name.as_str()).unwrap_or(false)
-                }
+                Expression::Identifier(id) => self
+                    .catch_param()
+                    .map(|p| p == id.name.as_str())
+                    .unwrap_or(false),
                 _ => false,
             };
             if obj_is_param {

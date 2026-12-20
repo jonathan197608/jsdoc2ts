@@ -16,11 +16,48 @@ use oxc_span::{SourceType, Span};
 use std::collections::BTreeSet;
 
 const BUILTINS: &[&str] = &[
-    "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants",
-    "crypto", "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2",
-    "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process", "punycode",
-    "querystring", "readline", "repl", "stream", "string_decoder", "sys", "timers", "tls",
-    "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib",
+    "assert",
+    "async_hooks",
+    "buffer",
+    "child_process",
+    "cluster",
+    "console",
+    "constants",
+    "crypto",
+    "dgram",
+    "diagnostics_channel",
+    "dns",
+    "domain",
+    "events",
+    "fs",
+    "http",
+    "http2",
+    "https",
+    "inspector",
+    "module",
+    "net",
+    "os",
+    "path",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "readline",
+    "repl",
+    "stream",
+    "string_decoder",
+    "sys",
+    "timers",
+    "tls",
+    "trace_events",
+    "tty",
+    "url",
+    "util",
+    "v8",
+    "vm",
+    "wasi",
+    "worker_threads",
+    "zlib",
 ];
 
 #[derive(Debug, Default)]
@@ -39,7 +76,11 @@ pub struct GateStats {
 }
 
 /// 逐文件跑三条冻结检查，同时产出可做基线的统计量。
-pub fn run(files: &[SourceFile], alias_keys: &BTreeSet<String>, allow_builtin: &[String]) -> (GateStats, Vec<Problem>) {
+pub fn run(
+    files: &[SourceFile],
+    alias_keys: &BTreeSet<String>,
+    allow_builtin: &[String],
+) -> (GateStats, Vec<Problem>) {
     let t0 = std::time::Instant::now();
     let mut stats = GateStats {
         files: files.len(),
@@ -170,9 +211,8 @@ impl<'a> Collector<'a> {
     fn spec(&mut self, spec: &str, span: Span) {
         self.specifiers += 1;
         let s = spec.trim();
-        if s.starts_with("node:") {
+        if let Some(name) = s.strip_prefix("node:") {
             self.builtin += 1;
-            let name = &s["node:".len()..];
             if !self.allow_builtin.iter().any(|a| a == name) {
                 self.record(
                     ProblemKind::NodeBuiltinImport,

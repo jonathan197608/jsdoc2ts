@@ -10,11 +10,12 @@ const USAGE: &str = "\
 用法: cargo jsdoc2ts <子命令> --config <jsdoc2ts.toml>
 
 子命令:
-  analyze   解析全语料 + 三条冻结检查，输出 Report（M0 已实现）
-  apply     生成 out/ts/*.ts（M3 已实现，--out 可指定目录）
-  check     类型预检（M4）
-  build     analyze → apply → format → check → compile → smoke（M4）
-  report    渲染 MISSING_ANNOTATION.md / PROBLEMS.md（M1）
+  analyze   解析全语料 + 三条冻结检查，输出 Report
+  apply     生成 out/ts/*.ts（--out 可指定目录）
+  check     analyze 门禁 → apply → bun fmt → bun build（不 compile）
+  build     check + `--compile`；[build] aot=true 时再追加 `--aot`
+  report    渲染 MISSING_ANNOTATION.md / PROBLEMS.md
+  baseline  按当前报告写基线文件（--out 可指定路径）
 ";
 
 struct Args {
@@ -106,12 +107,40 @@ fn main() -> ExitCode {
         "apply" => cmd_apply(&args),
         "check" => cmd_orch(&args, false),
         "build" => cmd_orch(&args, true),
+        "baseline" => cmd_baseline(&args),
         other => {
             eprintln!("error: 未知子命令 `{other}`\n");
             print!("{USAGE}");
             ExitCode::from(2)
         }
     }
+}
+
+/// 基线比对：打印 diff，返回「是否回归」。
+fn report_baseline(args: &Args, report: &jsdoc2ts::Report) -> Result<bool, ExitCode> {
+    let diff = match jsdoc2ts::baseline_check(&args.config, report) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Ok(false),
+        Err(e) => {
+            eprintln!("error: {e}");
+            return Err(ExitCode::from(2));
+        }
+    };
+    println!("{}", diff.line());
+    for r in diff.grown() {
+        println!("  +{} {} {} → {}", r.delta(), r.key, r.base, r.now);
+    }
+    for r in diff.rows.iter().filter(|r| r.now < r.base).take(5) {
+        println!("  -{} {} {} → {}", r.base - r.now, r.key, r.base, r.now);
+    }
+    if diff.stale {
+        eprintln!(
+            "warn: 基线与当前语料不是同一快照（base={} now={}），结论只作参考、不挡门禁",
+            diff.base_rev, diff.now_rev
+        );
+    }
+    let regressed = diff.rows.iter().any(|r| r.regressed());
+    Ok(!diff.stale && regressed)
 }
 
 fn cmd_analyze(args: &Args) -> ExitCode {
@@ -129,7 +158,14 @@ fn cmd_analyze(args: &Args) -> ExitCode {
     print!("{}", report.summary());
 
     for p in report.problems.iter().take(20) {
-        println!("  {} {}:{}:{} {}", p.kind.code(), p.file, p.line, p.col, p.detail);
+        println!(
+            "  {} {}:{}:{} {}",
+            p.kind.code(),
+            p.file,
+            p.line,
+            p.col,
+            p.detail
+        );
     }
     if report.problems.len() > 20 {
         println!("  ... 其余 {} 条见 JSON", report.problems.len() - 20);
@@ -166,8 +202,19 @@ fn cmd_analyze(args: &Args) -> ExitCode {
     }
 
     let blocking = report.strict && args.mode.is_none() && report.has_blocking();
+    // 基线回归：strict 且非 loose 时与阻断同级（stale 不挡门禁）
+    let regressed = match report_baseline(args, &report) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    let baseline_blocking = report.strict && args.mode.is_none() && regressed;
     if blocking {
         eprintln!("fail-close: strict 模式下冻结检查或错误侧阻断命中，退出码 1");
+    }
+    if baseline_blocking {
+        eprintln!("fail-close: 债务相对 baseline 上涨，退出码 1");
+    }
+    if blocking || baseline_blocking {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
@@ -207,6 +254,14 @@ fn cmd_orch(args: &Args, compile: bool) -> ExitCode {
         eprintln!("fail-close: 门禁命中，不进 apply（--mode loose 可放行）");
         return ExitCode::from(1);
     }
+    let regressed = match report_baseline(args, &report) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    if regressed && report.strict && args.mode.is_none() {
+        eprintln!("fail-close: 债务相对 baseline 上涨，不进 apply");
+        return ExitCode::from(1);
+    }
 
     let rep = if compile {
         jsdoc2ts::orch::build(&args.config, args.out.as_deref())
@@ -221,7 +276,12 @@ fn cmd_orch(args: &Args, compile: bool) -> ExitCode {
         }
     };
     for s in &rep.steps {
-        println!("{:<8} {} {}", s.name, if s.ok { "ok  " } else { "FAIL" }, s.detail);
+        println!(
+            "{:<8} {} {}",
+            s.name,
+            if s.ok { "ok  " } else { "FAIL" },
+            s.detail
+        );
     }
     match (&rep.bin, rep.ok()) {
         (Some(b), true) => {
@@ -258,4 +318,26 @@ fn cmd_report(args: &Args) -> ExitCode {
     }
     println!("debt → {}", md.display());
     ExitCode::SUCCESS
+}
+
+/// `baseline`：按当前报告写基线文件（不改语料、不改产物）。
+fn cmd_baseline(args: &Args) -> ExitCode {
+    let report = match jsdoc2ts::analyze(&args.config) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    print!("{}", report.summary());
+    match jsdoc2ts::baseline_write(&args.config, &report, args.out.as_deref()) {
+        Ok(p) => {
+            println!("baseline → {}", p.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
 }

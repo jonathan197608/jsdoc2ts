@@ -3,12 +3,13 @@
 //! 公共 API 只暴露字符串、`u32` 偏移与 DTO；oxc 类型不出 crate。
 
 pub mod apply;
-pub mod orch;
+pub mod baseline;
 pub mod config;
 pub mod corpus;
 pub mod error;
 pub mod gate;
 pub mod jsdoc;
+pub mod orch;
 pub mod project;
 pub mod report;
 pub mod rules;
@@ -103,6 +104,29 @@ fn resolve_named(t: &mut ty::Ty, c: &NamedCtx<'_>) -> NamedOut {
         _ => {}
     }
     out
+}
+
+/// 配置里开了 `[gate] baseline` 就与基线比对；没开返回 `Ok(None)`。
+///
+/// 开了但文件不存在属于配置错误（返回 `Err`），不静默跳过。
+pub fn baseline_check(
+    config_path: &Path,
+    report: &Report,
+) -> Result<Option<baseline::Diff>, String> {
+    let (cfg, base) = config::Config::load(config_path).map_err(|e| e.to_string())?;
+    baseline::check(&cfg, &base, report)
+}
+
+/// 把当前报告写成基线文件：`--out` > `[gate] baseline` > 配置目录下 `baseline.json`。
+pub fn baseline_write(
+    config_path: &Path,
+    report: &Report,
+    out: Option<&Path>,
+) -> Result<std::path::PathBuf, String> {
+    let (cfg, base) = config::Config::load(config_path).map_err(|e| e.to_string())?;
+    let path = baseline::path_of(&cfg, &base, out);
+    baseline::Baseline::of(report).save(&path)?;
+    Ok(path)
 }
 
 /// ① analyze：解析全语料 → 三条冻结检查 + L0–L3 槽分析，产出报告。
@@ -460,9 +484,17 @@ pub fn render_debt_md(report: &Report) -> String {
         unresolved.len()
     ));
     if !opaque.is_empty() {
-        s.push_str("### 业务类型（M3 生成 interface 后收窄）\n\n| 文件:行 | 函数 | 槽 |\n|---|---|---|\n");
+        s.push_str(
+            "### 业务类型（M3 生成 interface 后收窄）\n\n| 文件:行 | 函数 | 槽 |\n|---|---|---|\n",
+        );
         for p in &opaque {
-            s.push_str(&format!("| {}:{} | {} | {} |\n", p.file, p.line, p.detail.split(' ').next().unwrap_or(""), p.detail.split(' ').nth(1).unwrap_or("")));
+            s.push_str(&format!(
+                "| {}:{} | {} | {} |\n",
+                p.file,
+                p.line,
+                p.detail.split(' ').next().unwrap_or(""),
+                p.detail.split(' ').nth(1).unwrap_or("")
+            ));
         }
     }
     if !malformed.is_empty() {
@@ -503,7 +535,7 @@ pub fn render_debt_md(report: &Report) -> String {
         .filter(|p| p.kind == ProblemKind::ErrorProtocolCompare)
         .collect();
     s.push_str(&format!(
-        "### ① 边界归一化（阻断）—— {} 处\n\n", 
+        "### ① 边界归一化（阻断）—— {} 处\n\n",
         unnorm.len()
     ));
     s.push_str("`catch` 里读 `.message`/`.code` 前没有 `instanceof Error` 归一；抛字符串时这些字段恒 `undefined`。\n\n");
@@ -513,11 +545,14 @@ pub fn render_debt_md(report: &Report) -> String {
             s.push_str(&format!("| {}:{} | {} |\n", p.file, p.line, p.detail));
         }
         if unnorm.len() > 80 {
-            s.push_str(&format!("\n（其余 {} 处见 `report.json`）\n", unnorm.len() - 80));
+            s.push_str(&format!(
+                "\n（其余 {} 处见 `report.json`）\n",
+                unnorm.len() - 80
+            ));
         }
     }
     s.push_str(&format!(
-        "\n### ② 协议消费点（阻断）—— {} 处\n\n", 
+        "\n### ② 协议消费点（阻断）—— {} 处\n\n",
         proto.len()
     ));
     s.push_str("迁移到 `Error` 后这些判断会静默失效（`typeof` 恒 false / `\"x\"` → `\"Error: x\"`），必须人判改写。\n\n");
@@ -525,23 +560,30 @@ pub fn render_debt_md(report: &Report) -> String {
         s.push_str(&format!("- {}:{} {}\n", p.file, p.line, p.detail));
     }
     s.push_str(&format!(
-        "\n### ③ 非 Error 抛出分级 —— 阻断 {} 处 / 警告 {} 处\n\n",
-        report.count_blocking(ProblemKind::NonErrorThrow),
-        report
-            .problems
-            .iter()
-            .filter(|p| p.kind == ProblemKind::NonErrorThrow && p.severity == report::Severity::Warn)
-            .count()
-    ));
+            "\n### ③ 非 Error 抛出分级 —— 阻断 {} 处 / 警告 {} 处\n\n",
+            report.count_blocking(ProblemKind::NonErrorThrow),
+            report
+                .problems
+                .iter()
+                .filter(|p| p.kind == ProblemKind::NonErrorThrow
+                    && p.severity == report::Severity::Warn)
+                .count()
+        ));
     s.push_str("边界可达（`main`／导出函数／模块顶层）为阻断；同文件封闭为警告，随重构收敛。\n\n");
     s.push_str("### ④ 可抛函数摘要（ErrorSummary，多站点位图 OR）\n\n");
-    s.push_str("| 文件:行 | 函数 | throws | caught | families | hasMessage |\n|---|---|---|---|---|---|\n");
+    s.push_str(
+        "| 文件:行 | 函数 | throws | caught | families | hasMessage |\n|---|---|---|---|---|---|\n",
+    );
     for f in report.error_fns.iter().take(40) {
         s.push_str(&format!(
             "| {}:{} | {} | {} | {} | {} | {} |\n",
             f.file,
             f.line,
-            if f.name.is_empty() { "<箭头/匿名>" } else { &f.name },
+            if f.name.is_empty() {
+                "<箭头/匿名>"
+            } else {
+                &f.name
+            },
             f.throws,
             if f.caught { "是" } else { "否" },
             f.families,

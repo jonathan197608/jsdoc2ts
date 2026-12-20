@@ -45,3 +45,32 @@ fn parse_schema() {
     }
     assert!(bad.is_empty(), "unbalanced list rendering");
 }
+
+#[test]
+fn one_line_type_body_is_parsed() {
+    let sc = schema::parse(r#"type Item { meta: ItemMeta detail: ItemDetail }"#);
+    assert_eq!(sc.kind_of("Item"), Some(schema::Kind::Object));
+    let f = sc.field("Item", "meta").expect("meta 字段");
+    assert_eq!(f.base_name(), "ItemMeta");
+    assert_eq!(
+        sc.field("Item", "detail").map(|t| t.base_name()),
+        Some("ItemDetail")
+    );
+}
+
+#[test]
+fn one_line_enum_body_is_parsed() {
+    let sc = schema::parse(r#"enum Flavor { A B C }"#);
+    assert_eq!(sc.kind_of("Flavor"), Some(schema::Kind::Enum));
+    assert_eq!(sc.types.get("Flavor").unwrap().values, vec!["A", "B", "C"]);
+}
+
+#[test]
+fn one_line_input_body_is_parsed() {
+    let sc = schema::parse(r#"input Filter { code: String flag: Boolean }"#);
+    assert_eq!(sc.kind_of("Filter"), Some(schema::Kind::Input));
+    assert_eq!(
+        sc.field("Filter", "flag").map(|t| t.base_name()),
+        Some("Boolean")
+    );
+}

@@ -147,12 +147,9 @@ impl<'a> Ctx<'a> {
                 let right = self.type_of(&l.right);
                 match l.operator {
                     LogicalOperator::Or => {
-                        // R19′：`x || false` 的真实类型是 payload | false
-                        if right == Ty::Bool && ty::covers(&Ty::Union(vec![left.clone()]), &Ty::Bool) {
-                            ty::join(&left, &right)
-                        } else {
-                            ty::join(&left, &right)
-                        }
+                        // R19′：`x || false` 的真实类型是 payload | false，
+                        // 该规则由 `ty::join` 的 Bool 分支统一裁决，这里不重复判定。
+                        ty::join(&left, &right)
                     }
                     LogicalOperator::And => ty::join(&left, &right),
                     LogicalOperator::Coalesce => match right {
@@ -278,7 +275,12 @@ impl<'c, 'a> Visit<'a> for ReturnCollector<'c, 'a> {
         if let Some(arg) = &it.argument {
             let t = self.ctx.type_of(arg);
             // R19′ 触发器：`x || false` / `cond ? p : false`
-            if t == Ty::Bool && matches!(arg, Expression::LogicalExpression(_) | Expression::ConditionalExpression(_)) {
+            if t == Ty::Bool
+                && matches!(
+                    arg,
+                    Expression::LogicalExpression(_) | Expression::ConditionalExpression(_)
+                )
+            {
                 self.sentinel = true;
             }
             self.out.push(t);
@@ -301,7 +303,11 @@ impl<'c, 'a> Visit<'a> for SentinelScan<'c, 'a> {
         if it.operator == LogicalOperator::Or {
             let r = self.ctx.type_of(&it.right);
             let l = self.ctx.type_of(&it.left);
-            if r == Ty::Bool && matches!(&it.right, Expression::BooleanLiteral(b) if !b.value) && l.is_resolved() && l != Ty::Bool {
+            if r == Ty::Bool
+                && matches!(&it.right, Expression::BooleanLiteral(b) if !b.value)
+                && l.is_resolved()
+                && l != Ty::Bool
+            {
                 self.hit = true;
             }
         }
@@ -524,7 +530,7 @@ impl<'c, 'a> Visit<'a> for FnCollector<'c, 'a> {
             FunctionType::FunctionExpression => "expr",
             _ => "other",
         };
-        let block = it.body.as_ref().map(|b| &**b);
+        let block = it.body.as_deref();
         self.push_fn(
             it.span,
             name,
@@ -603,7 +609,11 @@ fn collect_decl_names(decl: &Declaration<'_>, names: &mut BTreeSet<String>) {
 }
 
 /// 入口：解析一个文件，产出该文件的函数与槽。
-pub fn analyze_file(rel: &str, src: &str, ctx: &Ctx<'_>) -> (Vec<FnReport>, crate::report::ErrorFile) {
+pub fn analyze_file(
+    rel: &str,
+    src: &str,
+    ctx: &Ctx<'_>,
+) -> (Vec<FnReport>, crate::report::ErrorFile) {
     let alloc = Allocator::default();
     let st = SourceType::from_path(std::path::Path::new(rel)).unwrap_or_default();
     let ret = Parser::new(&alloc, src, st).parse();

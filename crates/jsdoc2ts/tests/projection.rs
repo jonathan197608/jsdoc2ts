@@ -50,7 +50,11 @@ fn nested_selection_expands() {
 fn dynamic_selection_stops() {
     let sc = load_schema();
     let rep = shape_of(&sc, r#"query { items(ids: ["1"]) { ${fields} } }"#);
-    assert_eq!(rep.dynamic, 1, "应识别为动态选择集: {:?}", rep.unresolved_samples);
+    assert_eq!(
+        rep.dynamic, 1,
+        "应识别为动态选择集: {:?}",
+        rep.unresolved_samples
+    );
     assert_eq!(rep.shapes, 1);
 }
 
@@ -81,4 +85,55 @@ fn argument_interpolation_is_not_dynamic() {
     let rep = shape_of(&sc, r#"query { items(ids: ["${id}"]) { meta { code } } }"#);
     assert_eq!(rep.dynamic, 0, "参数里的插值不算动态选择集");
     assert_eq!(rep.shapes, 1);
+}
+
+#[test]
+fn fragment_spread_expands_into_parent() {
+    let sc = load_schema();
+    // fragment 定义写在 operation 之后，解析前必须先把定义收进来
+    let rep = shape_of(
+        &sc,
+        r#"query { items(ids: ["1"]) { ...ItemParts } }
+fragment ItemParts on Item { meta { code } detail { flag } }"#,
+    );
+    assert_eq!(rep.shapes, 1, "{:?}", rep.unresolved_samples);
+    let ts = &rep.samples[0].fields[0].1;
+    println!("spread: {ts}");
+    assert!(ts.contains("code"), "片段字段丢失: {ts}");
+    assert!(ts.contains("flag"), "片段字段丢失: {ts}");
+    assert_eq!(rep.unresolved, 0, "{:?}", rep.unresolved_samples);
+}
+
+#[test]
+fn inline_fragment_expands_into_parent() {
+    let sc = load_schema();
+    let rep = shape_of(
+        &sc,
+        r#"query { items(ids: ["1"]) { ... on Item { meta { code } } } }"#,
+    );
+    assert_eq!(rep.shapes, 1, "{:?}", rep.unresolved_samples);
+    let ts = &rep.samples[0].fields[0].1;
+    println!("inline: {ts}");
+    assert!(ts.contains("code"), "内联片段字段丢失: {ts}");
+    assert_eq!(rep.unresolved, 0, "{:?}", rep.unresolved_samples);
+}
+
+#[test]
+fn missing_fragment_degrades_to_dynamic() {
+    let sc = load_schema();
+    // 片段没定义：字段不可知，只能标动态，不能猜
+    let rep = shape_of(&sc, r#"query { items(ids: ["1"]) { ...Nope } }"#);
+    assert_eq!(rep.dynamic, 1, "{:?}", rep.unresolved_samples);
+}
+
+#[test]
+fn fragment_cycle_does_not_hang() {
+    let sc = load_schema();
+    let rep = shape_of(
+        &sc,
+        r#"query { items(ids: ["1"]) { ...A } }
+fragment A on Item { ...B }
+fragment B on Item { ...A }"#,
+    );
+    assert_eq!(rep.shapes, 1, "{:?}", rep.unresolved_samples);
 }

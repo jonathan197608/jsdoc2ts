@@ -20,6 +20,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.97.1"
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
 
       # 公仓红线：这个仓库只放工具，任何语料/内网标识一旦出现就红，别等 review 才发现
@@ -35,6 +36,13 @@ jobs:
             echo "::error::public repo must not contain corpus or internal identifiers"
             exit 1
           fi
+
+      # 格式与 lint 在 test 之前：这两步最便宜，失败时不必等编译完全部 target
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy（警告即错误）
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       # tests/ 不依赖任何外部语料/schema：不设 JSDOC2TS_SCHEMA 时一律用仓库内合成夹具
       - name: cargo test
