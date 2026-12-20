@@ -83,5 +83,5 @@ cargo build --offline --bins
 `JSDOC2TS_SCHEMA` 环境变量（指向你自己的 SDL）→ 仓库内的合成夹具
 `crates/jsdoc2ts/tests/fixtures/schema.graphql`（CI 与默认都走这条，与任何真实 schema 无关）。
 
-发布：`git tag v0.1.0 && git push origin v0.1.0` 触发 `.github/workflows/release.yml`，
+发布：`git tag v0.1.1 && git push origin v0.1.1` 触发 `.github/workflows/release.yml`，
 先发 `jsdoc2ts` 再等索引同步发 `cargo-jsdoc2ts`；需要仓库 secret `CARGO_REGISTRY_TOKEN`。

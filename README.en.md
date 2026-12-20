@@ -109,7 +109,7 @@ the `JSDOC2TS_SCHEMA` env var (point it at your own SDL), or the synthetic fixtu
 ## Release
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.1.1 && git push origin v0.1.1
 ```
 
 `.github/workflows/release.yml` then verifies that the tag matches the workspace version, runs the test suite,

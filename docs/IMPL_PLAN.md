@@ -87,7 +87,7 @@ cargo jsdoc2ts report  --config jsdoc2ts.toml [--md docs/]
 ```toml
 # jsdoc2ts.toml
 [tool]
-version = "0.1.0"              # 必须与 CI install 的版本一致
+version = "0.1.1"              # 必须与 CI install 的版本一致
 
 [corpus]
 root = "graph"                 # 纯 JS 语料根，相对配置文件所在目录
@@ -131,7 +131,7 @@ out = "out/ts"                 # 相对配置文件所在目录解析（曾写�
 host_globals = ["debug", "uuid", "code", "isPreview"]   # 裸调用、从不 import 的宿主全局
 ```
 
-兜底（镜像未同步当天）：`cargo install --git <repo> --tag v0.1.0 --locked`。
+兜底（镜像未同步当天）：`cargo install --git <repo> --tag v0.1.1 --locked`。
 
 `build.rs` 只读不写源码：`jsdoc2ts::analyze()` 失败即 `panic!`，默认只报警（`JSDOC2TS_STRICT=1` 才阻断）。改写只能走 `cargo jsdoc2ts apply`。
 
