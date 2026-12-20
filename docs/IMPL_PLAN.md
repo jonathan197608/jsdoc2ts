@@ -255,6 +255,10 @@ corpus-ci（内网）
 └─ artifact：out/bin/<name> + MISSING_ANNOTATION.md + PROBLEMS.md
 ```
 
+**当前实际**（`.github/workflows/ci.yml`，v10.0）：指令检查 → `cargo fmt --check` → `cargo clippy -D warnings`
+→ `cargo test --all-targets` → `cargo build --bins` → CLI 冒烟（缺配置 exit 2）。`release.yml` 的「发布前必须绿」
+同样先跑 fmt/clippy/test/build，再打包发布。尚未接入：`nextest`、`cargo-deny`、`cargo package --list` 门禁、双架构 musl。
+
 | 指标 | 基线 | 门禁 |
 |---|---|---|
 | `conflict` / `value_conflict` / `jsdoc_mismatch` | 0 | 必须 0 |

@@ -43,6 +43,10 @@ cargo jsdoc2ts report --config my.jsdoc2ts.toml --md out/MISSING_ANNOTATION.md
 # + generate _host.ts / _entry.ts / _types.d.ts / tsconfig.json)
 cargo jsdoc2ts apply --config my.jsdoc2ts.toml
 
+# debt baseline: write one (it belongs to the corpus repo), then point [gate] baseline at it;
+# every key may only go down (format: docs/BASELINE.md)
+cargo jsdoc2ts baseline --config my.jsdoc2ts.toml --out baseline.json
+
 # orchestration: analyze gate -> apply -> bun fmt -> bun build
 # (check bundles only; build adds --compile, plus --aot when [build] aot=true)
 cargo jsdoc2ts check --config my.jsdoc2ts.toml

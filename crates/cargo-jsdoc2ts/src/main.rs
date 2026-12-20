@@ -60,8 +60,8 @@ fn parse_args() -> Result<Args, String> {
                 md = Some(PathBuf::from(&other["--md=".len()..]))
             }
             other if other.starts_with("--") => {
-                // M0 尚未识别：忽略但提示，避免 CI 里静默失效
-                eprintln!("warn: 未识别的参数 {other}（M0 未实现）");
+                // fail-close：`--confg` 这类拼错参数若只 warn，会带着默认值静默跑完
+                return Err(format!("未识别的参数 {other}"));
             }
             other => cmd = Some(other.to_string()),
         }

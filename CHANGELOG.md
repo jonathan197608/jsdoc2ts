@@ -1,0 +1,40 @@
+# Changelog
+
+格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本语义按 [SemVer](https://semver.org/)。
+`crates.io` 上的正文以 `README.en.md` 为准，这里只记改动本身。
+
+## [Unreleased]
+
+### Added
+
+- `baseline` 子命令 + `[gate] baseline` 门禁：债务基线（每个键只许降，只装债务不装规模，
+  `corpus_rev` 不一致只标 `stale` 不判红）。格式契约见 `docs/BASELINE.md`。
+- `throws_mismatch`：`@throws` 声明与实测 `ErrorSummary` 的不相交判定。
+  声明带 message 而实测无 message → 阻断；声明非 `Error` 而实测 `Error` 形 → 警告。
+- schema/查询边角：fragment 定义与 `...Spread` / `... on T {}` 内联、一行式 SDL
+  （`type X { a: String b: Int }`）、`input` / `union` 显式化。
+- 测试：`tests/baseline_gate.rs`（库侧基线语义）、`tests/cli.rs`（退出码：缺配置 / 基线缺文件 /
+  回归 / `--mode loose` / stale / `--out` / 拼错参数）。
+
+### Changed
+
+- CI 与发布流程都加 `cargo fmt --all -- --check` 与 `cargo clippy --all-targets -- -D warnings`。
+- 未识别的命令行参数从「warn 后继续」改为 **exit 2**（fail-close，避免 `--confg` 拼错时静默跑完）。
+- `.idea/` 不再被跟踪。
+
+## [0.1.1] - 2026-12-20
+
+### Changed
+
+- 文档与样例的版本号同步；发布流水线在索引同步后重试发布子命令包。
+- 仓库历史重建为不含内部标识的干净起点，并恢复 public。
+
+## [0.1.0] - 2026-12-20
+
+### Added
+
+- 首个版本：`jsdoc2ts` 库（三条冻结检查 / L0–L3 槽定型 / R19′·R27′·R30′ 债务账本 / L4 投影 /
+  R42′ 错误侧四件）+ `cargo-jsdoc2ts` 子命令（`analyze` / `report` / `apply` / `check` / `build`）。
+
+[Unreleased]: https://github.com/jonathan197608/jsdoc2ts/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/jonathan197608/jsdoc2ts/releases/tag/v0.1.1

@@ -34,6 +34,9 @@ cargo jsdoc2ts report --config my.jsdoc2ts.toml --md out\MISSING_ANNOTATION.md
 # 落盘 TS（内联注解 + import 归一 + 删已内联的 JSDoc + 生成 _host/_entry/_types.d.ts/tsconfig）
 cargo jsdoc2ts apply --config my.jsdoc2ts.toml
 
+# 债务基线：写一份（放语料仓），之后 `[gate] baseline` 指向它，只许降
+cargo jsdoc2ts baseline --config my.jsdoc2ts.toml --out baseline.json
+
 # 三段编排：analyze 门禁 → apply → bun fmt → bun build
 # check 只打包（不查类型、不打二进制）；build 加 --compile 出二进制，[build] aot=true 时才加 --aot
 cargo jsdoc2ts check --config my.jsdoc2ts.toml

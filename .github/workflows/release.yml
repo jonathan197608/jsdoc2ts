@@ -29,6 +29,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.97.1"
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
 
       - name: 校验 tag 与 workspace version 一致
@@ -45,6 +46,8 @@ jobs:
 
       - name: 发布前必须绿
         run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace --all-targets
           cargo build --locked --workspace --bins
 
