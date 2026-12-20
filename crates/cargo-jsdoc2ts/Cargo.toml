@@ -1,0 +1,25 @@
+[package]
+name = "cargo-jsdoc2ts"
+description = "Cargo subcommand: analyze JSDoc JS, emit TS, build a single-file executable."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "../../README.en.md"
+keywords = ["cargo-subcommand", "jsdoc", "typescript", "codemod", "bun"]
+categories = ["development-tools", "command-line-utilities"]
+
+[[bin]]
+name = "cargo-jsdoc2ts"
+path = "src/main.rs"
+
+[dependencies]
+jsdoc2ts = { path = "../jsdoc2ts", version = "=0.1.0", features = ["gate-bun", "report-md"] }
+serde_json.workspace = true
+
+[features]
+default = ["gate-bun"]
+gate-bun = ["jsdoc2ts/gate-bun"]

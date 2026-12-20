@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (1.97.1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 只跟 rust-toolchain.toml 的数字；不引入 stable（1.98 与 oxc 0.158 无关，且镜像侧没有）
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+
+      # tests/ 不依赖任何外部语料/schema：不设 JSDOC2TS_SCHEMA 时一律用仓库内合成夹具
+      - name: cargo test
+        run: cargo test --locked --workspace --all-targets
+
+      - name: cargo build（子命令可执行）
+        run: cargo build --locked --workspace --bins
+
+      - name: CLI 冒烟（缺配置必须 exit 2，不许 panic）
+        run: |
+          set +e
+          ./target/debug/cargo-jsdoc2ts jsdoc2ts analyze --config /nonexistent.toml
+          code=$?
+          set -e
+          echo "exit=$code"
+          test "$code" -eq 2

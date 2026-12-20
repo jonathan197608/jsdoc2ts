@@ -1,0 +1,6 @@
+# 全仓唯一工具链：镜像侧 1.97.1。oxc 0.159+ 需要 1.98，故 oxc 锁 =0.158.0（见 docs/IMPL_PLAN.md §1）。
+# rustup 会自动按此文件切换，本地与 CI 不再各用一套。
+[toolchain]
+channel = "1.97.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

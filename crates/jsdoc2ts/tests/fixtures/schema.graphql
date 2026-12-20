@@ -1,0 +1,31 @@
+# 单元测试用的最小 SDL 夹具（纯合成，与任何真实 schema 无关）。
+#
+# 只覆盖 tests/ 里断言的形状：根字段带参数且返回列表、两层嵌套、
+# 标量、嵌套列表 `[[String!]!]!`。
+#
+# 需要跑真实 schema 时，用环境变量 JSDOC2TS_SCHEMA 指向任意 SDL 文件；
+# 不设置时一律用本夹具，保证 CI 与本地跑同一批断言。
+
+schema {
+  query: QueryRoot
+}
+
+scalar Id
+
+type QueryRoot {
+  items(ids: [Id!]!): [Item!]!
+  rows(sql: String!): [[String!]!]!
+}
+
+type Item {
+  meta: ItemMeta
+  detail: ItemDetail
+}
+
+type ItemMeta {
+  code: String
+}
+
+type ItemDetail {
+  flag: String
+}

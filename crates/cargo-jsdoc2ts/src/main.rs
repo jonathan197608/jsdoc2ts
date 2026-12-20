@@ -1,0 +1,261 @@
+//! `cargo jsdoc2ts <subcommand>` 入口。
+//!
+//! 三条硬约束：bin 名固定 `cargo-jsdoc2ts`；入口 strip `argv[1] == "jsdoc2ts"`；
+//! `build` 只编排、不做类型判断。
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+用法: cargo jsdoc2ts <子命令> --config <jsdoc2ts.toml>
+
+子命令:
+  analyze   解析全语料 + 三条冻结检查，输出 Report（M0 已实现）
+  apply     生成 out/ts/*.ts（M3 已实现，--out 可指定目录）
+  check     类型预检（M4）
+  build     analyze → apply → format → check → compile → smoke（M4）
+  report    渲染 MISSING_ANNOTATION.md / PROBLEMS.md（M1）
+";
+
+struct Args {
+    cmd: String,
+    config: PathBuf,
+    json: Option<PathBuf>,
+    md: Option<PathBuf>,
+    mode: Option<String>,
+    out: Option<PathBuf>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    // cargo 调用子命令时 argv[1] 是子命令名本身
+    let mut it = raw.into_iter().peekable();
+    if it.peek().map(|s| s.as_str()) == Some("jsdoc2ts") {
+        it.next();
+    }
+
+    let mut cmd = None;
+    let mut config = None;
+    let mut json = None;
+    let mut md = None;
+    let mut mode = None;
+    let mut out = None;
+
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => return Err("help".to_string()),
+            "--config" | "-c" => config = it.next().map(PathBuf::from),
+            "--json" => json = it.next().map(PathBuf::from),
+            "--md" => md = it.next().map(PathBuf::from),
+            "--mode" => mode = it.next(),
+            "--out" | "-o" => out = it.next().map(PathBuf::from),
+            other if other.starts_with("--config=") => {
+                config = Some(PathBuf::from(&other["--config=".len()..]))
+            }
+            other if other.starts_with("--json=") => {
+                json = Some(PathBuf::from(&other["--json=".len()..]))
+            }
+            other if other.starts_with("--md=") => {
+                md = Some(PathBuf::from(&other["--md=".len()..]))
+            }
+            other if other.starts_with("--") => {
+                // M0 尚未识别：忽略但提示，避免 CI 里静默失效
+                eprintln!("warn: 未识别的参数 {other}（M0 未实现）");
+            }
+            other => cmd = Some(other.to_string()),
+        }
+    }
+
+    Ok(Args {
+        cmd: cmd.ok_or("缺少子命令")?,
+        config: config.ok_or("缺少 --config")?,
+        json,
+        md,
+        mode,
+        out,
+    })
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(msg) => {
+            if msg != "help" {
+                eprintln!("error: {msg}\n");
+            }
+            print!("{USAGE}");
+            return if msg == "help" {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            };
+        }
+    };
+
+    if let Some(m) = &args.mode {
+        if m != "loose" {
+            eprintln!("error: --mode 只允许 loose（单向降档）");
+            return ExitCode::from(2);
+        }
+        eprintln!("note: --mode loose 生效，冻结检查只报警不阻断");
+    }
+
+    match args.cmd.as_str() {
+        "analyze" => cmd_analyze(&args),
+        "report" => cmd_report(&args),
+        "apply" => cmd_apply(&args),
+        "check" => cmd_orch(&args, false),
+        "build" => cmd_orch(&args, true),
+        other => {
+            eprintln!("error: 未知子命令 `{other}`\n");
+            print!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn cmd_analyze(args: &Args) -> ExitCode {
+    let report = match jsdoc2ts::analyze(&args.config) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    if !report.corpus_rev.is_empty() {
+        println!("corpus_rev={}", report.corpus_rev);
+    }
+    print!("{}", report.summary());
+
+    for p in report.problems.iter().take(20) {
+        println!("  {} {}:{}:{} {}", p.kind.code(), p.file, p.line, p.col, p.detail);
+    }
+    if report.problems.len() > 20 {
+        println!("  ... 其余 {} 条见 JSON", report.problems.len() - 20);
+    }
+
+    if let Some(path) = &args.json {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => {
+                if let Err(e) = std::fs::write(path, s) {
+                    eprintln!("error: 写 {} 失败: {e}", path.display());
+                    return ExitCode::from(2);
+                }
+                println!("report → {}", path.display());
+            }
+            Err(e) => {
+                eprintln!("error: 序列化失败: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    if let Some(path) = &args.md {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(path, jsdoc2ts::render_debt_md(&report)) {
+            eprintln!("error: 写 {} 失败: {e}", path.display());
+            return ExitCode::from(2);
+        }
+        println!("debt → {}", path.display());
+    }
+
+    let blocking = report.strict && args.mode.is_none() && report.has_blocking();
+    if blocking {
+        eprintln!("fail-close: strict 模式下冻结检查或错误侧阻断命中，退出码 1");
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// `apply`：把 JSDoc + JS 内联改写成 TS，写到 `out/ts`（纯中间产物）。
+fn cmd_apply(args: &Args) -> ExitCode {
+    let out = args.out.clone();
+    match jsdoc2ts::apply::run(&args.config, out.as_deref()) {
+        Ok(rep) => {
+            println!("{}", rep.line());
+            for e in rep.errors.iter().take(10) {
+                println!("  error: {e}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// `check` / `build`：analyze 门禁 → apply → `bun fmt` → `bun build [--compile --aot]`。
+fn cmd_orch(args: &Args, compile: bool) -> ExitCode {
+    // 门禁先行：冻结检查 / 错误侧阻断命中就不进 apply，避免拿废产物去编译
+    let report = match jsdoc2ts::analyze(&args.config) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    print!("{}", report.summary());
+    if report.strict && args.mode.is_none() && report.has_blocking() {
+        eprintln!("fail-close: 门禁命中，不进 apply（--mode loose 可放行）");
+        return ExitCode::from(1);
+    }
+
+    let rep = if compile {
+        jsdoc2ts::orch::build(&args.config, args.out.as_deref())
+    } else {
+        jsdoc2ts::orch::check(&args.config, args.out.as_deref())
+    };
+    let rep = match rep {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    for s in &rep.steps {
+        println!("{:<8} {} {}", s.name, if s.ok { "ok  " } else { "FAIL" }, s.detail);
+    }
+    match (&rep.bin, rep.ok()) {
+        (Some(b), true) => {
+            println!("bin → {}", b.display());
+            ExitCode::SUCCESS
+        }
+        (_, true) => ExitCode::SUCCESS,
+        _ => ExitCode::from(1),
+    }
+}
+
+/// `report`：只出 Markdown 账本，不做门禁判定。
+fn cmd_report(args: &Args) -> ExitCode {
+    let report = match jsdoc2ts::analyze(&args.config) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    print!("{}", report.summary());
+    let md = match &args.md {
+        Some(p) => p.clone(),
+        None => PathBuf::from("MISSING_ANNOTATION.md"),
+    };
+    if let Some(dir) = md.parent() {
+        if !dir.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+    }
+    if let Err(e) = std::fs::write(&md, jsdoc2ts::render_debt_md(&report)) {
+        eprintln!("error: 写 {} 失败: {e}", md.display());
+        return ExitCode::from(2);
+    }
+    println!("debt → {}", md.display());
+    ExitCode::SUCCESS
+}

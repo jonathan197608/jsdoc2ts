@@ -1,0 +1,17 @@
+# build artifacts
+/target
+/target*/
+build.log
+*.log
+
+# 本机开发用的语料副本与探针（不进任何仓）：配置指向真实语料，含内网路径与别名表
+/dev/
+/spike/
+/tools/
+
+# 本地运行产物：out/ts 是纯中间产物，不进任何仓
+/out/
+
+# bun 本地缓存（typescript 等只在本地装）
+/.bun-cache/
+node_modules/

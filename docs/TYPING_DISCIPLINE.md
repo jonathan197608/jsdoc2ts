@@ -1,0 +1,291 @@
+# jsdoc2ts 类型纪律（TS 目标，v2.4）
+
+> **定位**：规则书，不是方案。只规定"按什么证据、什么格、什么门槛定型与判定"。
+> **来源**：一套内部类型推断规则（R1–R46）的复用与改造；改造过的以 `′` 标记。
+> **范围**：目标产物只有 TypeScript。`.js` 迁移期的双轨规则已删除（见文末变更）。
+
+## 0. 前提
+
+1. **`strict: true` 是前置条件**。没有它，隐式 `any` 不报错，整套判定失效。
+2. **fail-closed**：推不出就报 `undetermined` 或 `missing_annotation`；唯一的默认值是 R30′ 的**显式 `any`**，且它必须被登记、被计数、只准减少——不存在"猜一个具体类型"的兜底。
+3. **只做函数粒度 + 投影粒度**，旁路运行，不修改源码。
+4. 基线语料（2026-12-17 的一次快照）：433 个 JS / 75,530 行 / 1,249 函数；JSDoc 2,052 个带类型 `@param`、987 个带类型 `@returns`；投影表 901 struct / 4,316 字段；推断可补注解缺口 178 个槽。
+
+## 1. 三条不变量
+
+1. **强证据优先，弱默认垫底**：弱默认只剩一条——R30′ 的显式 `any`，且它是**债务不是结论**，每出现一次就登记一次、只准清零。
+2. **近似可填空、不指控**：投影猜测只填 ⊥ 槽，与真实证据相抵时让位。
+3. **同源才可比**：同名路径不等于同一数据源，跨源同名最多作近似。
+
+任何提高召回的实现若破坏其中一条，必须登记并给出基线对比。
+
+## 2. R1–R46 处置
+
+**35 条原样沿用**：R2–R5、R7–R16、R18、R21–R26、R31–R35、R37–R41、R43–R46。删去所有发射端细节（`Arc<Mutex>`、`Arc<Mutex<T>>`、Rust 错误变体）。
+
+**11 条需改造**（无弃用条目）：
+
+| 规则 | 处置 | 改造点 |
+|---|---|---|
+| R1 槽类 | 改 | 四类 Param/Ret/Field/Local 之外**新增 `Thrown`**（错误类型槽，见 §3.4） |
+| R6 字面量分档 | 改 | TS 只有一个 `number`：整数值/真分数一律 `Num`，`i64⊔f64` 分支消失 |
+| R17 内置返回表 | 简 | 标准库交给 `lib.d.ts`；只留 JS 语义项（`JSON.parse→AnyObj`、`Number/parseInt→Num`） |
+| **R19 哨兵** | **改（反向）** | 见 §3.1。`Bool ⊔ payload` 产出 `payload \| false`，**不是** `Option` |
+| R20 结构合并 | 改 | 保留子集取富者/并集，**删除派生名**（TS 可内联） |
+| **R27 联合禁令** | **改** | 见 §3.2。联合合法化，读作"判别/可空/混杂"三分类 |
+| R28 null 不作类型 | 改 | 机制留、语义改：`null`/`undefined` 只贡献**可空性**，不参与 join 宽度；渲染保拼写（`T\|null` ≠ `T\|undefined`） |
+| R29 入口签名 | 改 | 来源从旧工程的清单文件换成质检配置 `[[entry]]` |
+| **R30 弱默认** | **改（只换默认值）** | 见 §3.3。**规则保留**，默认值由 `Option<String>` 换成**显式 `any`** |
+| R36 传输族 | 改 | `TRANSPORT_FNS` 常量化 → 配置项 `transport_fns`（语料词汇不是规则） |
+| **R42 错误变体** | **改（升级）** | 见 §3.4。`error` 参与推断，但落点是 `ErrorSummary`（`hasMessage` 一位）+ 边界归一化，不 join 成类型 |
+
+**明令不做**：`+`/`!==`/`!=null`/`!x` 不回填；`.length`/`x[i]` 不证明容器；不做变体表/名字修饰；不引入开放 `Json`；局部不建类型要求；不做全字典 typedef 展开；不读配置里的类型。
+
+## 3. 四条改造规则
+
+### 3.1 R19′ 值或缺席：`payload | false`
+
+```
+join_bool_payload(Bool, P) = Union[P, false]      P ∈ {Obj, Array, AnyObj, Str, Num}
+sentinel_idiom(slot) ⟺ 证据里同时有 Bool 与 payload ∧ ¬slot.nullable
+                     → ProblemKind::SentinelIdiom（建议改显式判别）
+```
+
+`x || false` 的真实类型是 `payload | false`，`false` 是判别值不是缺席。按 Rust 侧读成可空会把 `false` 分支洗成 `null`，正好掩盖 bug。原规则"缺席臂必须 `return null`"在 TS 侧**反转**为"缺席臂必须是 `false` 或 `undefined`"。
+
+### 3.2 R27′ 联合分类
+
+```
+classify_union(arms) =
+  single          len = 1
+  nullable        恰一臂非 nullish，其余全为 null/undefined   → 保拼写
+  discriminated   全为对象，且有同名字段（kind/type/status/code/ok）类型互异
+  incoherent      其余 → ProblemKind::UnionIncoherent
+```
+
+`boolean | T` 先由 R19′ 处理，不重复进本规则（互斥优先）。语料实例 `routes/问卷填写.js:16` 的 `string|Object` → `incoherent`，整改方向是改成判别联合，不是收成单一类型。
+
+### 3.3 R30′ 规则保留，只换默认值为显式 `any`
+
+**R30 没有被取消。** `.ts` 里参数不可能"没有类型"（空着就是 `TS7006`），所以每个 ⊥ 槽**必须**落到一个具体类型上。问题不是"要不要默认值"，而是**默认值选谁**：
+
+| 候选默认 | 后果 | 结论 |
+|---|---|---|
+| `string`（原 R30） | 假类型，全闸绿灯，body 内按 string 检查，number 实参全部误判 | 禁用 |
+| `string \| null` | 每个使用点 `TS18047`，被逼加 `!`/`\|\| ""` | 禁用 |
+| `unknown` | 每个使用点 `TS18046`，且 `--aot` 直接 exit 1 | 禁用作默认 |
+| **`any`（显式写出）** | 编译通过；body 内不再报错（代价）；**可 grep、可计数、可收敛** | **采用** |
+
+```
+R30′  default(⊥) = `any`      必须显式写出，禁止留空
+登记：每一处默认 any 自动进入 MISSING_ANNOTATION 清单（位置 + 调用点 + 字段/分支）
+门禁：any 总数只准下降（配额），新增即失败
+```
+
+**为什么不是白名单例外，而是默认**：`.ts` 下 ⊥ 槽没有"缺省"这一态，只有"被写成什么"。把 `any` 定为默认，等于把"不知道"变成一个**显式、可枚举、可清零的债务项**，而不是伪装成 string 的谎言。代价必须写明：`any` 会顺着 `.` 访问继续传染、关闭下游检查——所以配套"禁止新增"的配额是这条规则的一半。
+
+**具名类型必须落到三类之一，否则不算定型**：JSDoc 里写 `{Order}` 这类名字，工具不能"认得字面就算有类型"——M3 生成 `.ts` 时它要么有 `interface`、要么就是 `any`。判定顺序：
+
+| 顺序 | 命中 | 处理 | 计入 |
+|---|---|---|---|
+| 1 | 传输层载荷名（`[transport] payload_types`） | `Record<string, any>`，结构本来就不定 | 静默 |
+| 2 | 语料自己的 `@typedef`（**跨文件收集**）或 TS 全局内置（`Date`/`Error`/`Partial`/`Route`…） | 保持具名，M3 落成 `interface`/直接用 | 静默 |
+| 3 | `[types] opaque` 里的名字 | `Record<string, any>`，M3 生成 interface 后逐项删除 | `opaque_named_type` |
+| 4 | SDL 里有同名类型 | 保持具名（投影用） | 静默 |
+| 5 | 其余合法标识符 | 保持具名但**未声明** | `unresolved_named_type`（阻断） |
+| 6 | 不是合法标识符（`{numberCard,phoneType:String`、截断的 `{certNo:`） | `Record<string, any>` | `malformed_jsdoc_type`（阻断） |
+
+第 2 步的跨文件收集是硬要求：`@typedef Extra` 声在 `js/lib_a.js`、却在别的文件被引用，按单文件判会误报未声明。第 5 类才是"语料真问题"——把本地函数名当类型写（`@param {localHelper} arg`）就属这类，整改方向是补 `@typedef` 或改注释。
+
+**收敛靠 R45 清单，不靠门禁**：`requires_annotation` 仍按下式挑出该补的槽，产出 `MISSING_ANNOTATION.md`：
+
+```
+requires_annotation(slot) ⟺ slot.role ∈ {Param,Ret} ∧ boundary(slot) ∧ ¬resolved(slot)
+boundary(slot) ⟺ is_exported ∨ source ∈ {await:<未解析>, import:<未解析>}
+                ∨ (root ∈ projection_roots ∧ path ∉ projection(root))
+```
+
+### 3.4 R42′ 错误治理：先归一再定型
+
+**定位修正**：R42 不是"给 `throw` 做类型推断"。TS 没有受检异常，`throw` 的类型推出来无处落地；能落地的只有三件事，按价值排序。
+
+**实测前提**（433 文件，v0.2 工具实测）：`throw` 439 处（非 Error **434**、Error 5）；`catch` 141 处；79 个文件有 `throw`、71 个有 `catch`、38 个两者都有；**41 个文件共 89 处 `throw` 完全没有 `catch`**；可抛函数 184 个，其中 **143 个的抛出没有 `catch` 承接**。结论不变且更强：错误几乎全部"冒泡到边界"，配对表不可行，边界归一化才是唯一抓手。
+
+**a) 边界归一化（唯一必须做的）**
+
+```
+boundary(fn) ⟺ 进程入口 ∨ route handler 顶层 try ∨ 被 export 且被跨文件 import
+规则：catch 体内读 .message/.code 前必须先归一化
+      const err = e instanceof Error ? e : new Error(String(e))
+判定：unnormalized_boundary（阻断）
+```
+
+成本：71 个含 `catch` 的文件、实测 51 处待归一（每层 `catch` 只报第一处）；收益：439 处 `throw` 的 `message` 一次性恢复，51 处裸读 `.message`/`.code` 的潜在 bug 直接消失，**不必先改那 434 处 `throw`**。
+
+**b) 族降维为一位**
+
+```
+ErrorSummary { hasMessage: Bool, families: {business,host,native,other}, uncaught: Bool }
+```
+
+- 判定只用 `hasMessage`；`families` 仅供 `@throws` 渲染与迁移分组。
+- **不做**：Union join、错误子类树、错误侧 `path_conflict`、跨文件传播。传播域 = 同一顶层 `catch` 的支配域，否则 489 处会全染红成"可抛"。
+- `rethrow` 不算族，是传播（不改 `hasMessage`）。
+
+**c) 协议消费点（迁移的唯一真实风险）**
+
+`throw "x"` → `new Error("x")` 有三类**静默**行为变化，编译器一概不管：
+
+| 形态 | 实测 | 变化 |
+|---|---|---|
+| `typeof e === "string"` | 15 | 恒 false（`unknown` 无法负向收窄，守卫失效） |
+| `e === "<字面量>"` / `indexOf`/`includes` | 1 | 恒 false（`e` 已归一为 `Error` 时比较无意义） |
+| `String(e)` | 2 | `"x"` → `"Error: x"` |
+| 模板插值 `${e}`（**降为警告**） | 45 | 只影响日志文案，确认未被消费即可 |
+
+判定 `error_protocol_compare`：前三行阻断（判定静默失效，实测 18 处），第四行警告（只改文案，实测 45 处）。合计 63 处，是全库错误侧唯一必须人判的部分。
+
+**d) 分级阻断**
+
+`non_error_throw` 保留一类、带 severity：**边界可达 → 阻断**（实测 104 处：`main`/导出函数内 + 41 个无 `catch` 文件里的全部）；**同文件有 `catch` 承接 → 警告**（实测 330 处，随文件重构收敛，不阻塞 CI）。避免 434 项一次性把类型信号淹掉。
+
+**e) 迁移顺序（不可倒）**
+
+1. 边界归一化（38 文件）→ 2. 47 处消费点改写 → 3. 427 处 `throw` 换 `Error`（机械、等价）→ 4. `boundary` 函数补 `@throws`（现状仅 1 处，不追溯补）
+
+倒序执行会把 47 处比较静默改成恒 false，且编译全绿——这是本规则书里唯一"改错了也测不出来"的地方。
+
+#### 原五族分类学（保留为渲染标签）
+
+原 R42 的四变体（`JsError`）是发射端产物，丢弃；分类学保留，但**降级为渲染标签**，不参与判定：
+
+```
+business      throw new BizErr(code, msg) / 业务错误类构造      hasMessage = true
+host          传输族返回码被判错后抛出（依赖 transport_fns）    hasMessage = true
+native        内置错误（TypeError、RangeError…）               hasMessage = true
+other         字面量 / 裸对象 / 动态构造                        hasMessage = false
+rethrow       catch 后原样 throw e —— 不形成族，是传播
+```
+
+槽类 `Thrown` 保留（R1 第五类），但**不顺 sites join**：每个函数只产出一个 `ErrorSummary` 摘要，多站点合并只是位图 `OR`，代价 O(1)，不产生联合类型、不进 `path_conflict`。
+
+**判定**：
+
+| 情况 | 结论 |
+|---|---|
+| 边界 `catch` 未归一化就读 `.message`/`.code` | `unnormalized_boundary`（阻断） |
+| `throw` 非 `Error` 且边界可达 | `non_error_throw` / severity=block（阻断） |
+| `throw` 非 `Error` 且同文件封闭 | `non_error_throw` / severity=warn（警告） |
+| `typeof` / `===` 字面量 / `String(e)` 依赖字符串错误 | `error_protocol_compare`（阻断） |
+| `@throws` 声明与 `ErrorSummary.families` 不相交 | `jsdoc_mismatch` |
+| 可达抛出但无 `catch` 承接 | `uncaught` 计数进清单，不阻断 |
+
+语料基线（原体系）：128 个可抛函数，`business` 252 处、`rethrow` 22 处、`other` 27 处、`host` 4 处、`business_err` 2 处。注意这套族统计按"抛出点位"算，与本次按 `throw` 文本统计的 489 存在口径差（前者只算被推断到的可抛函数），取数时不要混用。
+
+## 4. 类型格
+
+```rust
+enum Ty {
+    Unknown,                     // ⊥
+    Str, Num, Bool, Null, Undefined,   // Num 合并原 I64/F64
+    Array(Box<Ty>), Opt(Box<Ty>),      // Opt 只表可空
+    Obj(ShapeId), AnyObj,              // 结构 / "某个对象"
+    Rec(Box<Ty>),                      // 原 Map<String,T> → Record<string,T>
+    Fn(Vec<Ty>, Box<Ty>),              // 原 Callback + 返回类型
+    Union(Vec<Ty>), Poly(Vec<Ty>),     // 联合升为一等；多态参数
+    Conflict(String),
+}
+```
+
+| a | b | 结果 |
+|---|---|---|
+| `T` | `Null`/`Undefined` | `Opt<T>`（绝不双包） |
+| `Bool` | payload | `Union[payload, false]` |
+| `AnyObj` | `Obj(x)` / `Array(t)` | 各自具体侧 |
+| `Obj(x)` | `Obj(y)` | 子集取富者，否则字段并就地内联（R20′） |
+| `Union(xs)` | y | y 被某 arm `covers` → 保持，否则 `Conflict` |
+| 其余 | | `Conflict` |
+
+`covers`：`AnyObj ⊃ Obj/Array`；`Array<Unknown> ⊃ Array`；`Opt(a) ⊃ a/Null/Undefined`；`Union(xs) ⊃ 任一 arm`；`Unknown` 恒被覆盖（⊥ 不是反证）。求解：并查集 → 真实证据先 join、近似后 join 且冲突即弃 → 调用结果单向注入 ≤8 轮 → 声明不参与 join，只做 `union_covers` 裁决。
+
+## 5. 投影展开器
+
+**输入**：`schema.graphql`（SDL）+ 每个调用点的 `{file, fn, line, root_var, doc_text}` + `transport_fns`。
+**输出**：`ProjectionTable { roots: root_var@callsite → ShapeId, shapes: ShapeId → [{name, ty, nullable}], unresolved[] }`，其中 `shapes[id].fields` 是**根变量对象**的字段表（顶层键 = 根字段名或别名）。
+`ShapeId = <owner>_<root_var>_<path 用 _ 连接>`，**不沿用 SDL 类型名**。
+
+**流程**：取调用点 → 解析 operation + 第一层选择集 → **形状口径 = 根变量拿到的整个对象**：在 `root_type` 上展开第一层选择集（根字段/别名都保留为顶层键，`q: items{…}` → `{ q: Array<{…}> }`）→ 递归展开（`[T!]!→Array(T)`、`T!→去可空`）→ 标量/枚举/深度 8 结束 → 产出表。`fields` 指标 = 一次投影实际访问的字段总数（含嵌套），预算 400 字段/调用点。
+
+**四条切断**（缺一条就退化成误报机器）：
+1. **per-caller 根**：形状由该调用点的查询文本决定，按调用点展开，不按函数名缓存。
+2. **业务包装不作根**：包装函数的应答由被调方定（否则出 `payDetailResp.status` 型假冲突）。
+3. **`${fields}` 动态选择集**：停止下降，不猜。
+4. **对象不伪造结构名**：schema 名 ≠ 投影名。
+
+**已知缺口**（显式记录）：嵌套别名（语料 0 例）、fragment/`... on`（未支持，报 `Unresolved`）、一行式 SDL、`input` 跳过、多 operation 只取首个。
+
+## 6. 门禁（`.ts` 只有一条命令）
+
+| 命令 | `.ts` 实测（bun 1.5.0，strict） |
+|---|---|
+| **`bun build --compile --aot`** | **首选**：类型错 exit 1（`TS7006`/`TS18046`/`TS2322`/`TS18047`），作用域 = 入口 + import 图，顺手出产物（70.4 MB） |
+| `bun build --compile --check` | 备用：exit 1 且**不产出产物**；报错更友好、失败更早 |
+| `bun build --compile`（裸） | **不检查**，类型错照出 161 MB 产物 → **禁用为门禁** |
+| `bun build --compile --aot --explain=…` | 慢路径分析，**与标注无关**（类型自洽的代码一律 `Nothing to fix`；类型错的代码到不了这一步）→ **不得作判据** |
+
+`QUALITY_GATE=strict|loose` 用环境变量（不入配置，保证同树同结论）。`strict`：`conflict`/`projection_mismatch`/`union_incoherent` 非空即失败；`missing_annotation` 不阻断（它是清单）。产物要求**零漂移**。
+
+## 7. 落地顺序
+
+**P0（15 条）**：`R2 R5 R8 R9 R11 R15 R16 R19′ R22 R24 R34 R40 R41 R43 R46`
+其中 R43（投影对齐）+ R11（可空）+ R15（动态键）+ R19′（哨兵）贡献约 80% bug 收益。**R42′ 紧随其后**（第 16 条）：`throw` 非 `Error` 是零成本、零误报的真 bug，语料已有 27 处候选。
+
+**P1**：其余 31 条，每补一条重跑基线并解释指标变化。
+
+**顺序纪律**：规则引擎（只读出结论）→ codemod（只修引擎证明可修的部分）→ `--compile --aot` 复核。不可倒序，否则 codemod 会把猜测固化进代码。
+
+## 附录：判定类别（16 类）
+
+| `ProblemKind` | 判定 | strict 阻断 |
+|---|---|---|
+| `conflict` | join 失败 | 是 |
+| `value_conflict` | 无声明而证据互斥 | 是 |
+| `jsdoc_mismatch` | 声明与证据矛盾（含 `@throws` 与族不相交） | 是 |
+| `arg_mismatch` | 实参与形参矛盾 | 是 |
+| `union_incoherent` | 无共同判别式且非 nullable | 是 |
+| `projection_mismatch` | 用了投影里不存在的字段/类型不符 | 是 |
+| `non_error_throw` | `throw` 非 `Error`（severity=block/warn，见 §3.4d） | 分级（block 阻断） |
+| `unnormalized_boundary` | 边界 `catch` 未归一化就读 `err` 属性 | 是 |
+| `error_protocol_compare` | 依赖"错误是字符串"的 `typeof`/比较/`String(e)`/插值 | 分级（插值=warn） |
+| `undetermined` | ⊥ 且不属边界 | 否 |
+| `missing_annotation` | 默认 `any` 的槽（R30′ 登记项） | 否（清单） |
+| `sentinel_idiom` | `Bool ⊔ payload` 且非 nullable | 否 |
+| `polymorphic_param` | 参数在不同调用点收不同型 | 否 |
+| `path_conflict` | 跨函数同路径异源异型（**仅数据侧**，错误侧不进） | 否 |
+| `opaque_named_type` | 命中 `[types] opaque` 的业务类型，按 `Record<string, any>` | 否（M3 生成 interface 后归零） |
+| `malformed_jsdoc_type` | JSDoc 类型串本身写坏（截断、花括号不配对），不是合法类型名 | 是（改注释，不许留 `` |
+
+互斥优先级：带声明的只进 `jsdoc_mismatch`；`Bool⊔payload` 只进 `sentinel_idiom`；默认 `any` 只进 `missing_annotation`；错误侧的多族混杂归 `union_incoherent`，不另立类。
+
+`any` 配额与 `--aot` 互补：`--aot` 管"真类型之间是否自洽"，`missing_annotation` 管"有多少地方还没真类型"。两者都不阻断时才算真实通过。
+
+---
+
+**版本**：v2.2（TS-only，2026-12-20）
+**相对 v2.1 的变更（R42 优化）**：
+- 定位改为**先归一再定型**：边界归一化（`unnormalized_boundary`）替代"给 `throw` 推类型"，1 处/边界换 489 处 `message` 可用
+- 族由"五族 join 成类型"降维为 `ErrorSummary{ hasMessage, families, uncaught }`，判定只用 `hasMessage`；不做 Union join、子类树、跨文件传播、错误侧 `path_conflict`
+- `non_error_throw` 改为 severity 分级（边界可达 block / 同文件封闭 warn），避免 427 项一次性淹掉类型信号
+- 新增 `error_protocol_compare`：`typeof`(11) / 字面量比较(33) / `String(e)`(3)，共 47，是迁移唯一静默风险
+- 判定类别 12 → 14
+- 补实测证据：489 `throw` / 140 `catch` / 81 文件有 throw 仅 38 有 catch / 43 文件 123 处 throw 无 catch
+
+**相对 v2 的变更**：
+- **R30 恢复为"规则保留、只换默认值"**：`⊥ → 显式 any`（不是删除、不是白名单例外），每处自动登记 `missing_annotation`，配额只准下降
+- **R42 恢复并升级**（v2.2 再优化，见上）
+- 改造条目 10 → 11（R1 因新增 `Thrown` 槽类转为改造），**无弃用条目**
+
+**相对 v1 的变更**：删除全部 `.js` 迁移期双轨内容（"不标注 + 不进 `checkJs`"档位、JSDoc 擦除实验、`.js` 打包对拍）；补充 `.ts` 实测（`--aot` 对 `.ts` 强制类型检查，v1.3 之前误按 `.js` 结论得出）。
+
+**实测项**（bun 1.5.0，`strict: true`）：`--compile --aot` 对 `.ts` 的 `TS7006`/`TS18046`/`TS2322`/`TS18047` 均 exit 1；`strict:false` 下隐式 any 放过；`--aot` 作用域含 import 图；AOT 产物 70.4 MB vs 普通 161 MB。
+**未实测项**：本规则改造后的推断指标（问题数、未定数、误报率）未在新引擎上跑过，文中数字均为原体系基线与静态统计。

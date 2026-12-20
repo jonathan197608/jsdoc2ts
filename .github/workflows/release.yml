@@ -1,0 +1,109 @@
+name: release
+
+# 打 tag 即发布：`git tag v0.1.0 && git push origin v0.1.0`
+# 需要仓库 **Secret** `CARGO_REGISTRY_TOKEN`（https://crates.io/settings/tokens）。
+# 正式发布前可先在 Actions 页面 workflow_dispatch + publish=false 空跑一次（只做测试与打包校验）。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "true = 真的发布到 crates.io；false = 只做打包校验"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 校验 tag 与 workspace version 一致
+        run: |
+          set -euo pipefail
+          VERSION=$(cargo metadata --no-deps --format-version 1 \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "workspace version = $VERSION"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            test "v$VERSION" = "${GITHUB_REF_NAME}" \
+              || { echo "::error::tag ${GITHUB_REF_NAME} 与 Cargo.toml v$VERSION 不一致"; exit 1; }
+          fi
+
+      - name: 发布前必须绿
+        run: |
+          cargo test --locked --workspace --all-targets
+          cargo build --locked --workspace --bins
+
+      - name: 打包校验（lib）
+        run: cargo package -p jsdoc2ts --locked
+
+      # ---- 发布：先 lib，再等索引同步后发布子命令包 ----
+      # 注意：不能用 `cargo info` 判存在性——在 workspace 里它会解析到本地成员并恒 success，
+      # 导致发布被静默跳过（v0.1.0 首跑即踩到）。改为直接查 sparse index。
+      - name: publish jsdoc2ts
+        if: github.ref_type == 'tag' || inputs.publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          check_index() {  # $1=name $2=version
+            local n="$1" v="$2" url
+            case ${#n} in
+              1) url="https://index.crates.io/1/$n" ;;
+              2) url="https://index.crates.io/2/$n" ;;
+              3) url="https://index.crates.io/3/${n:0:1}/$n" ;;
+              *) url="https://index.crates.io/${n:0:2}/${n:2:2}/$n" ;;
+            esac
+            curl -fsS --retry 3 --retry-delay 5 "$url" 2>/dev/null | grep -q "\"vers\":\"$v\""
+          }
+          if check_index jsdoc2ts "$VERSION"; then
+            echo "jsdoc2ts $VERSION 已在 index，跳过"
+          else
+            cargo publish -p jsdoc2ts --locked
+            echo "published jsdoc2ts $VERSION"
+          fi
+
+      - name: publish cargo-jsdoc2ts（等索引同步，最多重试 10 次）
+        if: github.ref_type == 'tag' || inputs.publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          check_index() {  # $1=name $2=version
+            local n="$1" v="$2" url
+            case ${#n} in
+              1) url="https://index.crates.io/1/$n" ;;
+              2) url="https://index.crates.io/2/$n" ;;
+              3) url="https://index.crates.io/3/${n:0:1}/$n" ;;
+              *) url="https://index.crates.io/${n:0:2}/${n:2:2}/$n" ;;
+            esac
+            curl -fsS --retry 3 --retry-delay 5 "$url" 2>/dev/null | grep -q "\"vers\":\"$v\""
+          }
+          if check_index cargo-jsdoc2ts "$VERSION" && check_index jsdoc2ts "$VERSION"; then
+            echo "cargo-jsdoc2ts $VERSION 已在 index，跳过"
+            exit 0
+          fi
+          for i in $(seq 1 10); do
+            if cargo publish -p cargo-jsdoc2ts --locked; then
+              echo "published cargo-jsdoc2ts $VERSION"
+              exit 0
+            fi
+            echo "第 $i 次失败（多为 jsdoc2ts 索引未同步），30s 后重试"
+            sleep 30
+          done
+          echo "::error::cargo-jsdoc2ts 发布失败"
+          exit 1

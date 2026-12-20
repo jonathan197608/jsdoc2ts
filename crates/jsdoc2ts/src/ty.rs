@@ -1,0 +1,564 @@
+//! 类型格 Ty（规则书 §4）与 JSDoc 类型表达式解析/渲染/join。
+
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ty {
+    /// ⊥
+    Unknown,
+    Str,
+    Num,
+    Bool,
+    Null,
+    Undefined,
+    Array(Box<Ty>),
+    /// 只表可空
+    Opt(Box<Ty>),
+    /// 就地内联的结构（R20′：不派生名字）
+    Obj(Vec<(String, Ty)>),
+    /// "某个对象"
+    AnyObj,
+    Rec(Box<Ty>),
+    Fn(Vec<Ty>, Box<Ty>),
+    Union(Vec<Ty>),
+    Poly(Vec<Ty>),
+    /// JSDoc 里出现的具名类型（`Route`、`BizErr`），由 @typedef 或投影裁决
+    Named(String),
+    Conflict(String),
+}
+
+impl Default for Ty {
+    fn default() -> Self {
+        Ty::Unknown
+    }
+}
+
+impl Ty {
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Ty::Unknown)
+    }
+
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Ty::Conflict(_))
+    }
+
+    /// ⊥ 之外的都算"有类型"。Named 也算声明，但要不要当真由调用方决定。
+    pub fn is_resolved(&self) -> bool {
+        !self.is_unknown() && !self.is_conflict()
+    }
+
+    pub fn nullable(&self) -> bool {
+        match self {
+            Ty::Null | Ty::Undefined => true,
+            Ty::Opt(_) => true,
+            Ty::Union(xs) => xs.iter().any(|x| x.nullable()),
+            _ => false,
+        }
+    }
+}
+
+/// `covers`（§4）：a 是否覆盖 b。
+pub fn covers(a: &Ty, b: &Ty) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a, b) {
+        // ⊥ 不是反证
+        (_, Ty::Unknown) => true,
+        (Ty::AnyObj, Ty::Obj(_)) | (Ty::AnyObj, Ty::Array(_)) => true,
+        (Ty::Array(t), Ty::Array(u)) if **t == Ty::Unknown => {
+            let _ = u;
+            true
+        }
+        (Ty::Opt(t), _) => covers(t, b) || matches!(b, Ty::Null | Ty::Undefined),
+        (Ty::Union(xs), _) => xs.iter().any(|x| covers(x, b)),
+        _ => false,
+    }
+}
+
+/// join（§4 表）。冲突一律 `Conflict`，不猜。
+pub fn join(a: &Ty, b: &Ty) -> Ty {
+    if a == b {
+        return a.clone();
+    }
+    match (a, b) {
+        (Ty::Unknown, x) | (x, Ty::Unknown) => x.clone(),
+        (Ty::Conflict(m), _) => Ty::Conflict(m.clone()),
+        (_, Ty::Conflict(m)) => Ty::Conflict(m.clone()),
+
+        // 可空：绝不双包
+        (x, Ty::Null) | (Ty::Null, x) => opt_of(x),
+        (x, Ty::Undefined) | (Ty::Undefined, x) => opt_of(x),
+        (Ty::Opt(x), y) | (y, Ty::Opt(x)) => {
+            if matches!(y, Ty::Null | Ty::Undefined) {
+                Ty::Opt(x.clone())
+            } else if covers(&Ty::Opt(x.clone()), y) {
+                Ty::Opt(x.clone())
+            } else {
+                Ty::Opt(Box::new(join(x, y)))
+            }
+        }
+
+        // R19′：Bool ⊔ payload = payload | false
+        (Ty::Bool, p) | (p, Ty::Bool) if is_payload(p) => Ty::Union(vec![p.clone(), Ty::Bool]),
+
+        // 具体侧优先于 AnyObj
+        (Ty::AnyObj, Ty::Obj(f)) | (Ty::Obj(f), Ty::AnyObj) => Ty::Obj(f.clone()),
+        (Ty::AnyObj, Ty::Array(t)) | (Ty::Array(t), Ty::AnyObj) => Ty::Array(t.clone()),
+
+        // R20′：子集取富者，否则字段并
+        (Ty::Obj(x), Ty::Obj(y)) => {
+            let xs: std::collections::BTreeSet<&String> = x.iter().map(|(k, _)| k).collect();
+            let ys: std::collections::BTreeSet<&String> = y.iter().map(|(k, _)| k).collect();
+            if xs.is_subset(&ys) {
+                Ty::Obj(y.clone())
+            } else if ys.is_subset(&xs) {
+                Ty::Obj(x.clone())
+            } else {
+                let mut merged = x.clone();
+                for (k, v) in y {
+                    match merged.iter_mut().find(|(mk, _)| mk == k) {
+                        Some((_, mv)) => *mv = join(mv, v),
+                        None => merged.push((k.clone(), v.clone())),
+                    }
+                }
+                Ty::Obj(merged)
+            }
+        }
+
+        (Ty::Array(x), Ty::Array(y)) => Ty::Array(Box::new(join(x, y))),
+
+        (Ty::Union(xs), y) | (y, Ty::Union(xs)) => {
+            if xs.iter().any(|x| covers(x, y)) {
+                Ty::Union(xs.clone())
+            } else if xs.iter().any(|x| covers(y, x)) {
+                y.clone()
+            } else {
+                Ty::Conflict(format!("union 与 {} 互斥", y.render()))
+            }
+        }
+
+        (x, y) => Ty::Conflict(format!("{} ⊔ {}", x.render(), y.render())),
+    }
+}
+
+fn is_payload(t: &Ty) -> bool {
+    matches!(
+        t,
+        Ty::Obj(_) | Ty::Array(_) | Ty::AnyObj | Ty::Str | Ty::Num | Ty::Rec(_) | Ty::Named(_)
+    )
+}
+
+fn opt_of(t: &Ty) -> Ty {
+    match t {
+        Ty::Opt(inner) => Ty::Opt(inner.clone()),
+        other => Ty::Opt(Box::new(other.clone())),
+    }
+}
+
+/// R27′：联合分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnionClass {
+    Single,
+    Nullable,
+    Discriminated,
+    Incoherent,
+}
+
+pub fn classify_union(arms: &[Ty]) -> UnionClass {
+    if arms.len() <= 1 {
+        return UnionClass::Single;
+    }
+    let non_nullish: Vec<&Ty> = arms
+        .iter()
+        .filter(|a| !matches!(a, Ty::Null | Ty::Undefined))
+        .collect();
+    if non_nullish.len() == 1 {
+        return UnionClass::Nullable;
+    }
+    if non_nullish.iter().all(|a| matches!(a, Ty::Obj(_))) {
+        const DISCRIMINATORS: &[&str] = &["kind", "type", "status", "code", "ok"];
+        let objs: Vec<&Vec<(String, Ty)>> = non_nullish
+            .iter()
+            .filter_map(|a| match a {
+                Ty::Obj(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        for d in DISCRIMINATORS {
+            let tys: Vec<&Ty> = objs.iter().filter_map(|f| f.iter().find(|(k, _)| k == d).map(|(_, t)| t)).collect();
+            if tys.len() == objs.len() {
+                let first = tys[0];
+                if tys.iter().any(|t| *t != first) {
+                    return UnionClass::Discriminated;
+                }
+            }
+        }
+    }
+    UnionClass::Incoherent
+}
+
+impl Ty {
+    pub fn render(&self) -> String {
+        match self {
+            Ty::Unknown => "any".to_string(),
+            Ty::Str => "string".to_string(),
+            Ty::Num => "number".to_string(),
+            Ty::Bool => "boolean".to_string(),
+            Ty::Null => "null".to_string(),
+            Ty::Undefined => "undefined".to_string(),
+            Ty::Array(t) => {
+                let inner = t.render();
+                if inner.contains(' ') && !inner.ends_with('>') && !inner.ends_with(']') {
+                    format!("({inner})[]")
+                } else {
+                    format!("{inner}[]")
+                }
+            }
+            Ty::Opt(t) => format!("{} | null", t.render()),
+            Ty::Obj(fields) => {
+                if fields.is_empty() {
+                    // 空对象字面量 `{}` 在 TS 里几乎没什么能赋值进去（`{}` 只表示"非空"），
+                    // 语料里的 `@param {Object}` / `@param {{}}` 本意是"任意键袋"，发成 Record 才对。
+                    "Record<string, any>".to_string()
+                } else {
+                    let body: Vec<String> = fields
+                        .iter()
+                        .map(|(k, v)| format!("{}: {}", render_key(k), v.render()))
+                        .collect();
+                    format!("{{ {} }}", body.join("; "))
+                }
+            }
+            Ty::AnyObj => "Record<string, any>".to_string(),
+            Ty::Rec(t) => format!("Record<string, {}>", t.render()),
+            Ty::Fn(args, ret) => {
+                let a: Vec<String> = args.iter().map(|x| x.render()).collect();
+                format!("({}) => {}", a.join(", "), ret.render())
+            }
+            Ty::Union(xs) => {
+                let mut parts: Vec<String> = Vec::new();
+                for x in xs {
+                    let r = x.render();
+                    if !parts.contains(&r) {
+                        parts.push(r);
+                    }
+                }
+                parts.join(" | ")
+            }
+            Ty::Poly(xs) => {
+                let parts: Vec<String> = xs.iter().map(|x| x.render()).collect();
+                parts.join(" | ")
+            }
+            Ty::Named(n) => n.clone(),
+            Ty::Conflict(m) => format!("/* conflict: {m} */ unknown"),
+        }
+    }
+}
+
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.render())
+    }
+}
+
+/// 解析 JSDoc 类型表达式：`{string}`、`{Array<Object>}`、`{Object|string}`、`{Promise<Route>}`。
+pub fn parse_jsdoc(raw: &str) -> Ty {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Ty::Unknown;
+    }
+    // JSDoc 的类型界定花括号：只剥一层配对（`{{a: string}|null}` 必须保住内层结构，
+    // 早先的 trim_matches 会把两侧花括号全部吃掉，把 `|null` 埋进对象字面量里）
+    if let Some(inner) = strip_outer_brace(s) {
+        return parse_jsdoc(inner);
+    }
+    // `string=` / `string?` 的 JSDoc 可选写法
+    let s = s.trim_end_matches('=').trim_end_matches('?').trim();
+    // JSDoc 旧式泛型 `Array.<T>` / `Object.<K,V>`
+    let normalized;
+    let s = if s.contains(".<") {
+        normalized = s.replace(".<", "<");
+        normalized.as_str()
+    } else {
+        s
+    };
+
+    // 顶层 `|` 必须先于剥壳：`{a: string}|null` 的 `|` 在括号外
+    let arms = split_top(s, '|');
+    if arms.len() > 1 {
+        let mut out = Vec::new();
+        for a in arms {
+            out.push(parse_jsdoc(&a));
+        }
+        return normalize_union(out);
+    }
+
+    // 只剥一层配对的外层花括号/圆括号（`{{a: string, b?: number}}`）
+    if let Some(inner) = strip_outer_brace(s) {
+        return parse_jsdoc(inner);
+    }
+    if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+        return parse_jsdoc(inner);
+    }
+    // 残留的分号/逗号
+    let s = s
+        .trim_matches(|c: char| c == ',' || c == ';')
+        .trim();
+
+    // 泛型
+    if let Some((head, args)) = split_generic(s) {
+        let inner: Vec<Ty> = split_top(args, ',').iter().map(|a| parse_jsdoc(a)).collect();
+        return match head.as_str() {
+            "Array" | "array" | "ReadonlyArray" => {
+                Ty::Array(Box::new(join_all(inner)))
+            }
+            "Promise" | "Thenable" => join_all(inner),
+            "Record" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
+            "Object" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
+            "Map" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
+            "Set" | "ReadonlySet" => Ty::Array(Box::new(join_all(inner))),
+            _ => Ty::Named(s.to_string()),
+        };
+    }
+
+    // 数组后缀
+    if let Some(base) = s.strip_suffix("[]") {
+        return Ty::Array(Box::new(parse_jsdoc(base)));
+    }
+
+    // 内联对象字面量：`{{a: string, b?: number}}`
+    if s.contains(':') {
+        if let Some(obj) = parse_object_literal(s) {
+            return obj;
+        }
+    }
+
+    // 字符串字面量类型（`""`、`'AGENCYCUST'`）：语料里当占位，按 string 处理
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        return Ty::Str;
+    }
+
+    match s {
+        "string" | "String" | "str" => Ty::Str,
+        "number" | "Number" | "int" | "integer" | "float" | "double" | "long" | "i64" | "f64" => {
+            Ty::Num
+        }
+        "boolean" | "Boolean" | "bool" => Ty::Bool,
+        "true" | "false" => Ty::Bool,
+        "null" => Ty::Null,
+        "undefined" | "void" => Ty::Undefined,
+        "any" | "*" | "?" | "" => Ty::Unknown,
+        "Object" | "object" | "{}" => Ty::AnyObj,
+        "Array" | "array" => Ty::Array(Box::new(Ty::Unknown)),
+        "Function" | "function" => Ty::Fn(Vec::new(), Box::new(Ty::Unknown)),
+        _ => {
+            if s.starts_with('{') || s.starts_with("Object<") {
+                Ty::AnyObj
+            } else {
+                Ty::Named(s.to_string())
+            }
+        }
+    }
+}
+
+fn normalize_union(arms: Vec<Ty>) -> Ty {
+    let mut has_null = false;
+    let mut has_undefined = false;
+    let mut others: Vec<Ty> = Vec::new();
+    for a in arms {
+        match a {
+            Ty::Null => has_null = true,
+            Ty::Undefined => has_undefined = true,
+            Ty::Union(inner) => {
+                for i in inner {
+                    if !others.contains(&i) {
+                        others.push(i);
+                    }
+                }
+            }
+            other => {
+                if !others.contains(&other) {
+                    others.push(other);
+                }
+            }
+        }
+    }
+    if others.is_empty() {
+        if has_null && has_undefined {
+            return Ty::Union(vec![Ty::Null, Ty::Undefined]);
+        }
+        return if has_null { Ty::Null } else { Ty::Undefined };
+    }
+    if others.len() == 1 && (has_null || has_undefined) {
+        // 保拼写：T|null ≠ T|undefined
+        if has_null && !has_undefined {
+            return Ty::Opt(Box::new(others.remove(0)));
+        }
+        return Ty::Union({
+            let mut v = others;
+            if has_null {
+                v.push(Ty::Null);
+            }
+            if has_undefined {
+                v.push(Ty::Undefined);
+            }
+            v
+        });
+    }
+    let mut v = others;
+    if has_null {
+        v.push(Ty::Null);
+    }
+    if has_undefined {
+        v.push(Ty::Undefined);
+    }
+    if v.len() == 1 {
+        v.remove(0)
+    } else {
+        Ty::Union(v)
+    }
+}
+
+pub fn join_all(mut tys: Vec<Ty>) -> Ty {
+    if tys.is_empty() {
+        return Ty::Unknown;
+    }
+    let mut acc = tys.remove(0);
+    for t in tys {
+        acc = join(&acc, &t);
+    }
+    acc
+}
+
+fn split_top(s: &str, sep: char) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for c in s.chars() {
+        match c {
+            '<' | '(' | '[' | '{' => {
+                depth += 1;
+                cur.push(c);
+            }
+            '>' | ')' | ']' | '}' => {
+                depth -= 1;
+                cur.push(c);
+            }
+            c if c == sep && depth == 0 => {
+                out.push(cur.trim().to_string());
+                cur = String::new();
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+/// 是否是合法的 TS 类型名（`Route`、`Policy`）；`{a: string}`、`function(x` 这类不算。
+pub fn is_type_ident(s: &str) -> bool {
+    let mut cs = s.chars();
+    match cs.next() {
+        Some(c) if c.is_alphabetic() || c == '_' || c == '$' => {
+            cs.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        }
+        _ => false,
+    }
+}
+
+/// `{…}` → 去掉一层配对的外层花括号；不配对（如 `{{a}}|null` 已先行拆解）则不动。
+fn strip_outer_brace(s: &str) -> Option<&str> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'{') || b.last() != Some(&b'}') {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    // 配对闭合点必须在末尾，否则外层不是"包一整个表达式"的括号
+                    return if i == s.len() - 1 {
+                        Some(s[1..s.len() - 1].trim())
+                    } else {
+                        None
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `a: string, b?: number` → `Ty::Obj`；任一段不含冒号就放弃。
+fn parse_object_literal(s: &str) -> Option<Ty> {
+    if !s.contains(':') {
+        return None;
+    }
+    let parts = split_top(s, ',');
+    if parts.is_empty() {
+        return None;
+    }
+    let mut fields = Vec::new();
+    for p in parts {
+        let (name, ty) = p.split_once(':')?;
+        let raw = name.trim();
+        let raw = raw.strip_suffix('?').unwrap_or(raw).trim();
+        // 键可以是带引号的中文/带连字符名（`{"提交下单人修改": T}`），也可以裸写
+        let (name, quoted) = if raw.len() >= 2
+            && ((raw.starts_with('"') && raw.ends_with('"'))
+                || (raw.starts_with('\'') && raw.ends_with('\'')))
+        {
+            (&raw[1..raw.len() - 1], true)
+        } else {
+            (raw, false)
+        };
+        if name.is_empty() || (!quoted && (name.contains(' ') || name.contains('|'))) {
+            return None;
+        }
+        fields.push((name.to_string(), parse_jsdoc(ty)));
+    }
+    Some(Ty::Obj(fields))
+}
+
+/// TS 对象类型里的键：合法标识符裸写，其余加双引号。
+fn render_key(k: &str) -> String {
+    let mut cs = k.chars();
+    let ok = match cs.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$' => {
+            cs.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        }
+        _ => false,
+    };
+    if ok {
+        k.to_string()
+    } else {
+        format!("\"{k}\"")
+    }
+}
+
+fn split_generic(s: &str) -> Option<(String, &str)> {
+    let open = s.find('<')?;
+    if !s.ends_with('>') {
+        return None;
+    }
+    let head = s[..open].trim();
+    // head 必须是单个标识符（`Array`/`Object`/`Set`）；否则是对象字面量里出现的 `<`，
+    // 例如 `{a: Policy,所有策略:Array<Policy>}` 被整串误判成泛型。
+    if head.is_empty()
+        || !head
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.')
+    {
+        return None;
+    }
+    Some((head.to_string(), &s[open + 1..s.len() - 1]))
+}

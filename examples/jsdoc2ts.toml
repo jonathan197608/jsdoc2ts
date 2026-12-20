@@ -1,0 +1,56 @@
+# jsdoc2ts 配置样例：复制到你的语料仓旁边按实填，不要提交任何真实路径。
+#
+# 用法：
+#   cargo jsdoc2ts analyze --config examples/jsdoc2ts.toml
+#   cargo jsdoc2ts apply   --config examples/jsdoc2ts.toml
+#   cargo jsdoc2ts check   --config examples/jsdoc2ts.toml
+
+[tool]
+version = "0.1.0"
+
+[corpus]
+# 纯 JS 语料根，相对本配置文件所在目录
+root = "../graph"
+
+[[entry]]
+path = "routes"
+kind = "route"
+
+[[entry]]
+path = "func"
+kind = "func"
+
+[libs]
+roots = ["js"]
+
+# 语料用裸别名 import 时逐条列出，否则 unresolved_import 直接失败
+[alias]
+# AliasA = "js/lib_a.js"
+# AliasB = "js/lib_b.js"
+
+[projection]
+schema = "../schema.graphql"
+roots = ["js"]
+
+[transport]
+# 这些函数的返回值默认是 any，投影形状只挂在调用点变量上
+transport_fns = ["graphql", "graphqlThrow", "gql", "gql_complete"]
+payload_types = ["Graphql", "Golang", "Json"]
+
+# 只有 JSDoc 标注在用、SDL 与 @typedef 都没有的具名类型
+[types]
+opaque = []
+
+[gate]
+mode = "strict"
+bun = "bun"
+allow_builtin = []
+
+[apply]
+# 相对本配置文件所在目录解析
+out = "out/ts"
+# 裸调用且从不 import 的宿主全局（由运行时注入）
+host_globals = ["debug", "uuid", "code", "isPreview"]
+
+# [dsl]
+# ctors = ["newRoute", "newMsg"]
