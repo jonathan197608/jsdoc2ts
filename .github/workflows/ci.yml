@@ -24,10 +24,13 @@ jobs:
 
       # 公仓红线：这个仓库只放工具，任何语料/内网标识一旦出现就红，别等 review 才发现
       - name: 禁令检查（无语料、无内网标识）
+        env:
+          # 完整黑名单（语料仓名、内部规则文档名、内部类型/字段名、schema 字节数）只放
+          # 仓库 Variable（Actions → Variables，非公开可见）；写进本文件等于把要防的东西贴在公仓里。
+          GUARD_PATTERN: ${{ vars.GUARD_PATTERN }}
         run: |
-          # 只放结构性特征（路径/仓名/规则文档名/字节数），不写任何内部标识符——
-          # 把内部类型名当 pattern 本身就等于把它们贴在公仓里。
-          PAT='znpt|js2rust|INFERENCE_RULES|[A-Za-z]:\\app\\|129,922'
+          # Variable 缺失（fork 的 PR）时退化为通用检测：内网绝对路径。
+          if [ -n "${GUARD_PATTERN:-}" ]; then PAT="$GUARD_PATTERN"; else PAT='[A-Za-z]:\\app\\'; fi
           if git grep -n -I -E "$PAT" -- . ':(exclude).github/workflows/ci.yml' ; then
             echo "::error::public repo must not contain corpus or internal identifiers"
             exit 1
