@@ -22,6 +22,15 @@ jobs:
           toolchain: "1.97.1"
       - uses: Swatinem/rust-cache@v2
 
+      # 公仓红线：这个仓库只放工具，任何语料/内网标识一旦出现就红，别等 review 才发现
+      - name: 禁令检查（无语料、无内网标识）
+        run: |
+          PAT='znpt|js2rust|INFERENCE_RULES|eop_|willOrder|AIFailConfig|OrderWaybill|AsyncPub|SyncPub|SpecConfigPub|myself\.code|phone_number|129,922'
+          if git grep -n -I -E "$PAT" -- . ':(exclude).github/workflows/ci.yml' ; then
+            echo "::error::public repo must not contain corpus or internal identifiers"
+            exit 1
+          fi
+
       # tests/ 不依赖任何外部语料/schema：不设 JSDOC2TS_SCHEMA 时一律用仓库内合成夹具
       - name: cargo test
         run: cargo test --locked --workspace --all-targets
