@@ -15,3 +15,5 @@ build.log
 # bun 本地缓存（typescript 等只在本地装）
 /.bun-cache/
 node_modules/
+
+pk*.txt
