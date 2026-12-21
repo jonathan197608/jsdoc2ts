@@ -105,6 +105,25 @@ pub fn join(a: &Ty, b: &Ty) -> Ty {
         (Ty::AnyObj, Ty::Array(t)) | (Ty::Array(t), Ty::AnyObj) => Ty::Array(t.clone()),
 
         // R20′：子集取富者，否则字段并
+        //
+        // `{}` 例外：空字面量是"这条分支什么都没给"的证据（`return {}` / `return [{}, {}]`
+        // 早退），与有形状的分支 join 时不能把形状判成"必填"，否则工具拿自己的一条分支
+        // 去否证另一条（TS2741/TS2739 一整族）。键改成可选 `[k]`。
+        (Ty::Obj(x), Ty::Obj(y)) if x.is_empty() != y.is_empty() => {
+            let keep = if x.is_empty() { y } else { x };
+            let mut fields: Vec<(String, Ty)> = Vec::new();
+            for (k, v) in keep {
+                let bare = bare_key(k);
+                match fields.iter_mut().find(|(fk, _)| bare_key(fk) == bare) {
+                    Some((fk, fv)) => {
+                        *fv = join(fv, v);
+                        *fk = format!("[{bare}]");
+                    }
+                    None => fields.push((format!("[{bare}]"), v.clone())),
+                }
+            }
+            Ty::Obj(fields)
+        }
         (Ty::Obj(x), Ty::Obj(y)) => {
             let xs: std::collections::BTreeSet<&String> = x.iter().map(|(k, _)| k).collect();
             let ys: std::collections::BTreeSet<&String> = y.iter().map(|(k, _)| k).collect();
@@ -115,8 +134,16 @@ pub fn join(a: &Ty, b: &Ty) -> Ty {
             } else {
                 let mut merged = x.clone();
                 for (k, v) in y {
-                    match merged.iter_mut().find(|(mk, _)| mk == k) {
-                        Some((_, mv)) => *mv = join(mv, v),
+                    let bare = bare_key(k);
+                    let hit = merged.iter().position(|(mk, _)| bare_key(mk) == bare);
+                    match hit {
+                        Some(i) => {
+                            let (mk, mv) = &mut merged[i];
+                            *mv = join(mv, v);
+                            if k.starts_with('[') {
+                                *mk = format!("[{bare}]");
+                            }
+                        }
                         None => merged.push((k.clone(), v.clone())),
                     }
                 }
@@ -229,7 +256,13 @@ impl Ty {
                 } else {
                     let body: Vec<String> = fields
                         .iter()
-                        .map(|(k, v)| format!("{}: {}", render_key(k), v.render()))
+                        .map(
+                            |(k, v)| match k.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+                                // `[k]` = 可选属性（@typedef 与内联对象共用这套编码）
+                                Some(inner) => format!("{}?: {}", render_key(inner), v.render()),
+                                None => format!("{}: {}", render_key(k), v.render()),
+                            },
+                        )
                         .collect();
                     format!("{{ {} }}", body.join("; "))
                 }
@@ -522,6 +555,9 @@ fn parse_object_literal(s: &str) -> Option<Ty> {
     for p in parts {
         let (name, ty) = p.split_once(':')?;
         let raw = name.trim();
+        // `b?: number` 的可选标记必须留住：丢了就把"可能不给"变成"必须给"，
+        // 每个只构造部分字段的 return 都报 TS2741。用 `[k]` 编码，与 @typedef 一致。
+        let optional = raw.ends_with('?');
         let raw = raw.strip_suffix('?').unwrap_or(raw).trim();
         // 键可以是带引号的中文/带连字符名（`{"提交下单人修改": T}`），也可以裸写
         let (name, quoted) = if raw.len() >= 2
@@ -535,9 +571,19 @@ fn parse_object_literal(s: &str) -> Option<Ty> {
         if name.is_empty() || (!quoted && (name.contains(' ') || name.contains('|'))) {
             return None;
         }
-        fields.push((name.to_string(), parse_jsdoc(ty)));
+        let key = if optional {
+            format!("[{name}]")
+        } else {
+            name.to_string()
+        };
+        fields.push((key, parse_jsdoc(ty)));
     }
     Some(Ty::Obj(fields))
+}
+
+/// 对象字段名的裸键（`[k]` → `k`）。
+fn bare_key(k: &str) -> String {
+    k.trim_start_matches('[').trim_end_matches(']').to_string()
 }
 
 /// TS 对象类型里的键：合法标识符裸写，其余加双引号。

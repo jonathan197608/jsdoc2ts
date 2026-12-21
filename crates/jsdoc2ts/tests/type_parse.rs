@@ -52,7 +52,7 @@ fn nested_generics() {
 fn inline_object_literal() {
     assert_eq!(
         p("{{a: string, b?: number}}").render(),
-        "{ a: string; b: number }"
+        "{ a: string; b?: number }"
     );
     assert_eq!(p("{{success: boolean}}").render(), "{ success: boolean }");
 }
@@ -98,4 +98,36 @@ fn set_is_not_an_array() {
     assert_eq!(t.render(), "Set<string>", "{t:?}");
     let r = jsdoc2ts::ty::parse_jsdoc("ReadonlySet<Order>");
     assert_eq!(r.render(), "Set<Order>", "{r:?}");
+}
+
+#[test]
+fn optional_key_in_inline_object_survives() {
+    // `{a: string, b?: number}` 的 `?` 必须落到 TS 的可选属性上：
+    // 丢了就把"可能不给"变成"必须给"，每个只构造部分字段的 return 都报 TS2741。
+    let t = jsdoc2ts::ty::parse_jsdoc("{result: string, errMsg?: string, uptranseq?: string}");
+    assert_eq!(
+        t.render(),
+        "{ result: string; errMsg?: string; uptranseq?: string }",
+        "{t:?}"
+    );
+    let n = jsdoc2ts::ty::parse_jsdoc("{success: boolean, message?: string}");
+    assert_eq!(
+        n.render(),
+        "{ success: boolean; message?: string }",
+        "{n:?}"
+    );
+}
+
+#[test]
+fn empty_literal_join_relaxes_shape() {
+    // `return {}` / `return [{}, {}]` 是"这条分支什么都没给"的证据：
+    // 与有形状的分支 join 时键要变可选，否则工具拿自己一条分支去否证另一条（TS2741）。
+    // 注意 `{}` 字面量在槽里是 `Obj([])`；`parse_jsdoc("{}")` 是 AnyObj（`Object` 语义），两者不同。
+    let empty = jsdoc2ts::ty::Ty::Obj(Vec::new());
+    let shape = jsdoc2ts::ty::parse_jsdoc("{resultMsg: string}");
+    let j = jsdoc2ts::ty::join(&empty, &shape);
+    assert_eq!(j.render(), "{ resultMsg?: string }", "{j:?}");
+    // 顺序无关
+    let j2 = jsdoc2ts::ty::join(&shape, &empty);
+    assert_eq!(j2.render(), "{ resultMsg?: string }", "{j2:?}");
 }
