@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- R55′（apply）：`const X = callee(...)` 且 X 被 `x[expr]` 取用、X 无注解、callee 有 `@returns` 时，
+  X 的类型发 `(形状 & Record<string, any>)`。只打开有形状的类型（数组/多臂联合/`any` 不收），
+  尾部 `| null`、`| undefined` 摘出来整体加括号（避免优先级吃掉 null）。
+  语料 TS7053 132 → 69、总错误 816 → 738，其余错误码逐项不变。
+
 ### Fixed
 
 - R47′：函数体顶层"非空对象字面量 + 事后成员写入/动态索引"的绑定，补 `: Record<string, any>`。

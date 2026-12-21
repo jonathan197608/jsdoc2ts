@@ -1470,6 +1470,54 @@ mod tests {
     }
 
     #[test]
+    fn widen_shape_only_takes_shapes() {
+        let none = std::collections::BTreeSet::new();
+        assert_eq!(
+            widen_shape("{a: string}", &none).as_deref(),
+            Some("({a: string} & Record<string, any>)")
+        );
+        assert_eq!(
+            widen_shape("{a: string} | null", &none).as_deref(),
+            Some("({a: string} & Record<string, any>) | null")
+        );
+        // typedef 名算形状
+        let mut td = std::collections::BTreeSet::new();
+        td.insert("Order".to_string());
+        assert!(widen_shape("Order", &td).is_some());
+        // 数组、多臂联合、any 一律不收
+        assert_eq!(widen_shape("string[]", &none), None);
+        assert_eq!(widen_shape("Array<{a: string}>", &none), None);
+        assert_eq!(widen_shape("{a} | {b}", &none), None);
+        assert_eq!(widen_shape("any", &none), None);
+        assert_eq!(widen_shape("Record<string, any>", &none), None);
+    }
+
+    #[test]
+    fn computed_binding_is_widened() {
+        let src = "\nasync function go() {\n  const order = await load(code, fields);\n  const v = order[\"x\"];\n  return v;\n}\n";
+        let program = parse_js(src);
+        let mut computed = std::collections::BTreeSet::new();
+        ComputedScan { out: &mut computed }.visit_program(program);
+        assert!(computed.contains("order"));
+        let text = render(
+            "x.js",
+            src,
+            &[],
+            &BTreeMap::new(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &BTreeMap::from([("load".to_string(), "{code: string}".to_string())]),
+            None,
+        )
+        .0;
+        assert!(
+            text.contains("const order: ({code: string} & Record<string, any>)"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn declared_function_is_not_a_stub() {
         let src = "\n/**\n * @function debug\n * @param {string} a\n */\nfunction debug(a) {}\n";
         assert!(scan_host_stubs(src).is_empty());
