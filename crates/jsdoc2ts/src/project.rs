@@ -38,6 +38,10 @@ pub struct Node {
     pub sub: Vec<Node>,
     /// 该层出现 `${...}`，不再下降
     pub dynamic: bool,
+    /// 字段带 `@json_parse`：服务端把 JSON 字符串解析成对象，SDL 的 `String` 不再成立
+    pub json_parse: bool,
+    /// 字段带 `@to_flat`：嵌套对象被压平成 `a__b` 键，结构投影必然错
+    pub to_flat: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -622,8 +626,14 @@ fn parse_set(
         // 指令
         while i < b.len() && b[i] == b'@' {
             i += 1;
+            let ds = i;
             while i < b.len() && ((b[i] as char).is_alphanumeric() || b[i] == b'_') {
                 i += 1;
+            }
+            match &b[ds..i] {
+                b"json_parse" => node.json_parse = true,
+                b"to_flat" => node.to_flat = true,
+                _ => {}
             }
             while i < b.len() && (b[i] as char).is_whitespace() {
                 i += 1;
@@ -680,6 +690,16 @@ pub fn expand(
             unresolved.push(format!("missing_field {op_root}.{}", n.name));
             continue;
         };
+        if n.json_parse || n.to_flat {
+            // 运行时的值形状与 SDL 声明不一致：`@json_parse` 把 `String` 变成对象，
+            // `@to_flat` 把嵌套键压成 `a__b`。照 SDL 发类型只会在每个取用点报错。
+            fields.push((
+                n.alias.clone().unwrap_or_else(|| n.name.clone()),
+                "any".to_string(),
+                r.nullable(),
+            ));
+            continue;
+        }
         if *budget == 0 {
             unresolved.push(format!("budget_exhausted AT {op_root}.{}", n.name));
             break;

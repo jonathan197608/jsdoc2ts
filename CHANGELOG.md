@@ -19,6 +19,9 @@
 - 槽收集器：`return null` 与"含 `any` 的证据"join 时不再把 `any` 丢掉（此前只剩 `null`，
   TS 在 `if (!resp)` 收窄成 `never`，全站 `Property 'x' does not exist on type 'never'`）。
   语料 13 处 `): Promise<null>` 与 22 条 never 系错误归零。
+- R51′：选择集指令 `@json_parse` / `@to_flat` 改写了运行时形状，被标注字段改发 `any`
+  （此前按 SDL 发 `String`/嵌套结构，语料 TS2339 −10、TS7053 −3）。
+  新增用例 `tests/projection.rs::{json_parse_field_becomes_any,to_flat_field_becomes_any}`。
 - 新增回归用例：`apply.rs` 内 catch / widen / empty-init / host-stub 七条，
   `tests/type_parse.rs::set_is_not_an_array`。
 

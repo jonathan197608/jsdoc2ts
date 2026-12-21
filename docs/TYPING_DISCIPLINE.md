@@ -206,6 +206,9 @@ R49′  `catch (e)` → `catch (e: any)`
 R50′  「只有 JSDoc、后面没有声明」的 `@function` 桩 → 生成 `_globals.d.ts` 的
       `declare function`（已列在 `[apply] host_globals` 的跳过，避免与 `_host.ts` 重复）
       语料 `js/rust.js` 用注释声明宿主函数，AST 里什么都没有（TS2304）。
+R51′  选择集里的指令改写了运行时形状 → 该字段发 `any`，不按 SDL 展开
+      `@json_parse`：服务端把 JSON 字符串解析成对象（SDL 写 `String`，代码当对象用）
+      `@to_flat`：嵌套键被压成 `a__b`（按嵌套结构发类型，每个取用点都错）
 ```
 
 **为什么 `() => any` 是错的**：它断言"零参数"。语料 `js/util.js` 的 `verifyFuncTemplate(callback, req)` 把回调参数写成 `{Function}`，真实调用是 `verifyFuncTemplate(verify, req)`，`verify` 有形参——`() => any` 于是把每个回调都判成 `TS2345`。`(...args: any[]) => any` 只声明"可被任意参数调用、返回未知"，与 JSDoc 信息量严格相等。

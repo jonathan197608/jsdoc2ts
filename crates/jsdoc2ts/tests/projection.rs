@@ -232,3 +232,27 @@ fn unknown_operation_name_is_reported() {
     let why = rep.unresolved_samples.first().expect("应记未解析样本");
     assert!(why.contains("operationName `Nope` 不在文档里"), "{why}");
 }
+
+#[test]
+fn json_parse_field_becomes_any() {
+    // `@json_parse`：服务端把 JSON 字符串解析成对象，SDL 的 `String` 不成立
+    let sc = load_schema();
+    let rep = shape_of(
+        &sc,
+        "{ items(ids: [\"1\"]) { meta { code } detail @json_parse { flag } } }",
+    );
+    let shape = rep.samples.first().expect("应当产出形状");
+    let text = shape.render();
+    assert!(!text.contains("detail: {"), "{text}");
+    assert!(text.contains("detail"), "{text}");
+}
+
+#[test]
+fn to_flat_field_becomes_any() {
+    // `@to_flat`：嵌套键被压成 `a__b`，结构投影必然与运行时不一致
+    let sc = load_schema();
+    let rep = shape_of(&sc, "{ items(ids: [\"1\"]) @to_flat { meta { code } } }");
+    let shape = rep.samples.first().expect("应当产出形状");
+    let text = shape.render();
+    assert!(!text.contains("meta: {"), "不应展开嵌套: {text}");
+}
