@@ -86,10 +86,17 @@ pub fn render(
     typedefs: &std::collections::BTreeSet<String>,
     opaque: &std::collections::BTreeSet<String>,
     transport: &std::collections::BTreeSet<String>,
+    ret_types: &BTreeMap<String, String>,
     schema: Option<&crate::schema::Schema>,
 ) -> (String, usize, usize, usize, usize, usize) {
     let mut edits: Vec<Edit> = Vec::new();
     let mut annotations = 0usize;
+    // AST 提前解析：① 里的「被动态索引的形参」与 ② 的各扫描都要用
+    let alloc = Allocator::default();
+    let st = SourceType::from_path(Path::new(rel)).unwrap_or_default();
+    let ret = oxc_parser::Parser::new(&alloc, src, st).parse();
+    let mut computed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    ComputedScan { out: &mut computed }.visit_program(&ret.program);
 
     // ① 类型注解：只改声明式函数（箭头由调用点上下文定型，不写 any 刷屏）
     // ① 类型注解：声明式函数写 JSDoc/推断出来的类型；箭头形参一律 `any`
@@ -102,7 +109,8 @@ pub fn render(
             if s.insert_at == 0 {
                 continue;
             }
-            let mut ty = sanitize(&s.ty, typedefs, opaque).render();
+            let ty_ty = sanitize(&s.ty, typedefs, opaque);
+            let mut ty = ty_ty.render();
             if s.kind == SlotKind::Ret && transport.contains(&f.name) {
                 // 传输边界不做类型：`graphql()` 的返回形状由 L4 在每个调用点投影，
                 // 这里写 `Record<string, any>` 会挡住投影出来的形状（TS2741）
@@ -126,9 +134,6 @@ pub fn render(
     }
 
     // ② import 归一：别名 → 相对路径（无扩展名）
-    let alloc = Allocator::default();
-    let st = SourceType::from_path(Path::new(rel)).unwrap_or_default();
-    let ret = oxc_parser::Parser::new(&alloc, src, st).parse();
     let mut imps = ImportScan { out: Vec::new() };
     imps.visit_program(&ret.program);
     let mut arrows = ArrowScan {
@@ -151,6 +156,21 @@ pub fn render(
     let mut class_fields = ClassFieldScan { out: Vec::new() };
     class_fields.visit_program(&ret.program);
     for (at, text) in class_fields.out {
+        annotations += 1;
+        edits.push(Edit {
+            start: at,
+            end: at,
+            text,
+        });
+    }
+    let mut callvars = CallVarScan {
+        computed: &computed,
+        ret_types,
+        typedefs,
+        out: Vec::new(),
+    };
+    callvars.visit_program(&ret.program);
+    for (at, text) in callvars.out {
         annotations += 1;
         edits.push(Edit {
             start: at,
@@ -563,6 +583,105 @@ impl<'a> Visit<'a> for UsedScan {
         }
         walk::walk_member_expression(self, it);
     }
+}
+
+/// 程序顶层的函数声明名（含 `export`），供 R53′ 传播遍历。
+pub fn top_functions(program: &Program<'_>) -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    for st in &program.body {
+        let f = match st {
+            Statement::FunctionDeclaration(f) => Some(f.as_ref()),
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::FunctionDeclaration(f) => Some(f.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(f) = f {
+            if let Some(id) = &f.id {
+                out.push((id.name.as_str().to_string(), f.span.start));
+            }
+        }
+    }
+    out
+}
+
+/// 谁被当作 `x[expr]` 的对象取过。
+struct ComputedScan<'a> {
+    out: &'a mut std::collections::BTreeSet<String>,
+}
+
+impl<'a> Visit<'a> for ComputedScan<'_> {
+    fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
+        if it.is_computed() {
+            if let Expression::Identifier(id) = it.object() {
+                self.out.insert(id.name.as_str().to_string());
+            }
+        }
+        walk::walk_member_expression(self, it);
+    }
+}
+
+/// 调用结果的开放键位（R55′）：`const m = getMap()` 后被 `m[key]` 取用。
+///
+/// 这类绑定的类型来自被调函数的 `@returns`，词法上是"有形状的对象"，
+/// 但代码自己按字符串键取它 —— 唯一诚实的发射是 `形状 & Record<string, any>`。
+struct CallVarScan<'a> {
+    computed: &'a std::collections::BTreeSet<String>,
+    ret_types: &'a BTreeMap<String, String>,
+    typedefs: &'a std::collections::BTreeSet<String>,
+    out: Vec<(u32, String)>,
+}
+
+impl<'a> Visit<'a> for CallVarScan<'_> {
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if it.type_annotation.is_none() {
+            if let (BindingPattern::BindingIdentifier(bi), Some(init)) = (&it.id, &it.init) {
+                let name = bi.name.as_str();
+                if self.computed.contains(name) {
+                    let call = match init {
+                        Expression::CallExpression(c) => Some(c),
+                        Expression::AwaitExpression(a) => match &a.argument {
+                            Expression::CallExpression(c) => Some(c),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(c) = call {
+                        if let Expression::Identifier(callee) = &c.callee {
+                            if let Some(ty) = self.ret_types.get(callee.name.as_str()) {
+                                if let Some(w) = widen_shape(ty, self.typedefs) {
+                                    self.out.push((bi.span.end, format!(": {w}")));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+}
+
+/// 把"有形状的类型"打开键位（R55′）。
+///
+/// 只接结构形状或语料里真有的 typedef（裸名字会变 TS2304）；数组/多臂联合一律不接
+/// —— `A | null & Record<…>` 的优先级会把 `null` 吃掉（等于偷偷把可空抹平）。
+fn widen_shape(ty: &str, typedefs: &std::collections::BTreeSet<String>) -> Option<String> {
+    let (base, tail) = match ty.rsplit_once(" | ") {
+        Some((b, t)) if t == "null" || t == "undefined" => (b, format!(" | {t}")),
+        _ => (ty, String::new()),
+    };
+    if base.contains(" | ") || base.ends_with(']') || base.starts_with("Array<") {
+        return None;
+    }
+    if base == "any" || base == "unknown" || base.contains("Record<string, any>") {
+        return None;
+    }
+    if !(base.starts_with('{') || typedefs.contains(base)) {
+        return None;
+    }
+    Some(format!("({base} & Record<string, any>){tail}"))
 }
 
 /// 类字段声明（R52′）：构造函数里 `this.x = …` 赋的字段，TS 必须先声明。
@@ -1035,12 +1154,16 @@ pub fn run(
     // 第一遍：读全部源文件 + 收集 @typedef（跨文件可见：声明在某个 js/*.js 里，别处也在用）
     let mut all: Vec<(String, String)> = Vec::new();
     let mut typedefs: BTreeMap<String, crate::ty::Ty> = BTreeMap::new();
+    let mut raw_rets: BTreeMap<String, crate::ty::Ty> = BTreeMap::new();
     for f in &files {
         match std::fs::read_to_string(&f.abs) {
             Ok(s) => {
                 for d in jsdoc::scan(&s) {
                     for (k, v) in d.typedefs.iter() {
                         typedefs.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                    if let (Some(n), Some(r)) = (d.function_name.clone(), d.returns.clone()) {
+                        raw_rets.entry(n).or_insert(r);
                     }
                 }
                 all.push((f.rel.clone(), s));
@@ -1062,6 +1185,12 @@ pub fn run(
         .iter()
         .chain(cfg.transport.payload_types.iter())
         .cloned()
+        .collect();
+
+    // 被调函数的返回形状（R55′）：`const m = getMap()` 要按它的 `@returns` 打开键位
+    let ret_types: BTreeMap<String, String> = raw_rets
+        .iter()
+        .map(|(n, t)| (n.clone(), sanitize(t, &typedef_names, &opaque).render()))
         .collect();
 
     // L4 投影要 SDL：没有就退化成"不投影"（`graphql()` 返回值仍是 `Record<string, any>`）
@@ -1111,6 +1240,7 @@ pub fn run(
             &typedef_names,
             &opaque,
             &transport,
+            &ret_types,
             schema.as_ref(),
         );
         rep.annotations += ann;
@@ -1213,6 +1343,7 @@ pub fn render_for_test(src: &str, rel: &str, fns: &[slots::FnReport]) -> String 
         &Default::default(),
         &Default::default(),
         &Default::default(),
+        &BTreeMap::new(),
         None,
     )
     .0
