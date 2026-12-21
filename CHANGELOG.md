@@ -19,6 +19,12 @@
 - 槽收集器：`return null` 与"含 `any` 的证据"join 时不再把 `any` 丢掉（此前只剩 `null`，
   TS 在 `if (!resp)` 收窄成 `never`，全站 `Property 'x' does not exist on type 'never'`）。
   语料 13 处 `): Promise<null>` 与 22 条 never 系错误归零。
+- R52′：类的构造函数里 `this.x = …` 的字段补类体声明（`x: any;`，`this.name` 跳过）。
+  语料 `OrderHistoryError` 一族 TS2339 8 → 0。
+  新增用例 `apply.rs::{constructor_assignments_become_class_fields,class_with_declared_field_is_not_duplicated}`。
+- R51′ 扩展：`@nth(pos: N)` 也按指令改写（发单值而非 `Array<T>`），语料 TS2339 −7。
+  新增用例 `tests/projection.rs::nth_field_is_not_a_list`。
+- R47′ 作用域扩展到程序顶层（顶层声明 × 全程序使用）；语料实测贡献 0，属语义修正。
 - R51′：选择集指令 `@json_parse` / `@to_flat` 改写了运行时形状，被标注字段改发 `any`
   （此前按 SDL 发 `String`/嵌套结构，语料 TS2339 −10、TS7053 −3）。
   新增用例 `tests/projection.rs::{json_parse_field_becomes_any,to_flat_field_becomes_any}`。

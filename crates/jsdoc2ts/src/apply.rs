@@ -148,10 +148,18 @@ pub fn render(
             text: ": any".to_string(),
         });
     }
-    let mut widens = WidenScan { out: Vec::new() };
-    for s in &ret.program.body {
-        widens.out.extend(scan_widen(std::slice::from_ref(s)));
+    let mut class_fields = ClassFieldScan { out: Vec::new() };
+    class_fields.visit_program(&ret.program);
+    for (at, text) in class_fields.out {
+        annotations += 1;
+        edits.push(Edit {
+            start: at,
+            end: at,
+            text,
+        });
     }
+    let mut widens = WidenScan { out: Vec::new() };
+    widens.out.extend(scan_widen_program(&ret.program));
     widens.visit_program(&ret.program);
     for (at, text) in widens.out {
         annotations += 1;
@@ -464,6 +472,30 @@ fn scan_widen(body: &[Statement<'_>]) -> Vec<(u32, String)> {
     out
 }
 
+/// 程序顶层的一次扫描：模块级 `const MAP = {…}` 在整个文件（含各函数体内）可见，
+/// 所以"声明"取顶层语句、"使用"取全程序，比逐条语句扫更贴近语义。
+fn scan_widen_program(program: &Program<'_>) -> Vec<(u32, String)> {
+    let mut decls = DeclScan { out: Vec::new() };
+    for s in &program.body {
+        decls.visit_statement(s);
+    }
+    if decls.out.is_empty() {
+        return Vec::new();
+    }
+    let mut used = UsedScan {
+        assigned: std::collections::BTreeSet::new(),
+        computed: std::collections::BTreeSet::new(),
+    };
+    used.visit_program(program);
+    let mut out = Vec::new();
+    for (name, at) in decls.out {
+        if used.assigned.contains(&name) || used.computed.contains(&name) {
+            out.push((at, ": Record<string, any>".to_string()));
+        }
+    }
+    out
+}
+
 /// 候选：函数体顶层、`const/let/var NAME = {…}` 的非空对象字面量。
 struct DeclScan {
     out: Vec<(String, u32)>,
@@ -530,6 +562,72 @@ impl<'a> Visit<'a> for UsedScan {
             }
         }
         walk::walk_member_expression(self, it);
+    }
+}
+
+/// 类字段声明（R52′）：构造函数里 `this.x = …` 赋的字段，TS 必须先声明。
+///
+/// JS 里 `class E extends Error { constructor(c){ super(); this.code = c } }` 是标准写法，
+/// TS 却要求先在类体里写出 `code: any;`，否则 `this.code` 与所有 `e.code` 都是 TS2339。
+/// 字段类型取 `any`：构造函数赋值的证据只证明"有这个字段"，证不出类型。
+struct ClassFieldScan {
+    out: Vec<(u32, String)>,
+}
+
+impl<'a> Visit<'a> for ClassFieldScan {
+    fn visit_class(&mut self, it: &Class<'a>) {
+        let mut props: Vec<String> = Vec::new();
+        let mut declared: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for el in &it.body.body {
+            match el {
+                ClassElement::PropertyDefinition(pd) => {
+                    if let PropertyKey::StaticIdentifier(id) = &pd.key {
+                        declared.insert(id.name.to_string());
+                    }
+                }
+                ClassElement::MethodDefinition(md) => {
+                    if md.kind != MethodDefinitionKind::Constructor {
+                        continue;
+                    }
+                    let FunctionBody { statements, .. } = match &md.value.body {
+                        Some(b) => b.as_ref(),
+                        None => continue,
+                    };
+                    for st in statements {
+                        let Statement::ExpressionStatement(es) = st else {
+                            continue;
+                        };
+                        let Expression::AssignmentExpression(asg) = &es.expression else {
+                            continue;
+                        };
+                        let AssignmentTarget::AssignmentTargetIdentifier(_) = &asg.left else {
+                            let MemberExpression::StaticMemberExpression(m) =
+                                &asg.left.to_member_expression()
+                            else {
+                                continue;
+                            };
+                            if !matches!(m.object, Expression::ThisExpression(_)) {
+                                continue;
+                            }
+                            let n = m.property.name.to_string();
+                            if !declared.contains(&n) && !props.contains(&n) && n != "name" {
+                                props.push(n);
+                            }
+                            continue;
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !props.is_empty() {
+            let mut text = String::new();
+            for p in &props {
+                let _ = write!(text, "\n  {p}: any;");
+            }
+            self.out.push((it.body.span.start + 1, text));
+        }
+        walk::walk_class(self, it);
     }
 }
 
@@ -1244,5 +1342,30 @@ mod tests {
     fn declared_function_is_not_a_stub() {
         let src = "\n/**\n * @function debug\n * @param {string} a\n */\nfunction debug(a) {}\n";
         assert!(scan_host_stubs(src).is_empty());
+    }
+
+    #[test]
+    fn constructor_assignments_become_class_fields() {
+        let program = parse_js(
+            "class E extends Error { constructor(code, scene) { super(); this.code = code; this.scene = scene; this.name = \"E\"; } }",
+        );
+        let mut scan = ClassFieldScan { out: Vec::new() };
+        scan.visit_program(program);
+        assert_eq!(scan.out.len(), 1, "一个类一次插入");
+        let text = &scan.out[0].1;
+        assert!(text.contains("code: any;"), "{text}");
+        assert!(text.contains("scene: any;"), "{text}");
+        assert!(
+            !text.contains("name: any;"),
+            "name 由 Error 基类声明: {text}"
+        );
+    }
+
+    #[test]
+    fn class_with_declared_field_is_not_duplicated() {
+        let program = parse_js("class E { code: any = 1; constructor(c) { this.code = c; } }");
+        let mut scan = ClassFieldScan { out: Vec::new() };
+        scan.visit_program(program);
+        assert!(scan.out.is_empty(), "{:?}", scan.out);
     }
 }

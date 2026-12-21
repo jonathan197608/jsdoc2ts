@@ -42,6 +42,8 @@ pub struct Node {
     pub json_parse: bool,
     /// 字段带 `@to_flat`：嵌套对象被压平成 `a__b` 键，结构投影必然错
     pub to_flat: bool,
+    /// 字段带 `@nth(pos: N)`：只取第 N 个元素，返回单值而非列表
+    pub nth: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -633,6 +635,7 @@ fn parse_set(
             match &b[ds..i] {
                 b"json_parse" => node.json_parse = true,
                 b"to_flat" => node.to_flat = true,
+                b"nth" => node.nth = true,
                 _ => {}
             }
             while i < b.len() && (b[i] as char).is_whitespace() {
@@ -705,8 +708,14 @@ pub fn expand(
             break;
         }
         *budget -= 1;
-        let (ts, d) = ts_of_ref(schema, r, &n.sub, depth, budget, &mut unresolved);
+        let (mut ts, d) = ts_of_ref(schema, r, &n.sub, depth, budget, &mut unresolved);
         dynamic |= d;
+        if n.nth {
+            // `@nth(pos: N)` 取单个元素：发 `Array<T>` 会让每个取用点把对象当数组
+            if let Some(inner) = ts.strip_prefix("Array<").and_then(|r| r.strip_suffix('>')) {
+                ts = inner.to_string();
+            }
+        }
         fields.push((
             n.alias.clone().unwrap_or_else(|| n.name.clone()),
             ts,

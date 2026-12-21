@@ -256,3 +256,15 @@ fn to_flat_field_becomes_any() {
     let text = shape.render();
     assert!(!text.contains("meta: {"), "不应展开嵌套: {text}");
 }
+
+#[test]
+fn nth_field_is_not_a_list() {
+    // `@nth(pos: N)` 只取单个元素：发 `Array<T>` 会让取用点把对象当数组
+    let sc = load_schema();
+    let rep = shape_of(
+        &sc,
+        "{ items(ids: [\"1\"]) @nth(pos: 0) { meta { code } } }",
+    );
+    let text = rep.samples.first().expect("形状").render();
+    assert!(!text.contains("Array<"), "{text}");
+}
