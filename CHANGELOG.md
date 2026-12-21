@@ -7,6 +7,11 @@
 
 ### Added
 
+- R60′（jsdoc/apply）：支持 `@template T` / `@template T, U` / `@template {Object} T`，
+  发成 `function f<T>(obj: T): T`。之前没有泛型通道，`@returns {T}` 只能写成 `any`，
+  于是"同形状进同形状出"的工具函数（`TemplateFunc.stringify`、`removeEmpty`）成为下游 any 的根。
+  类型参数不会漏进 `_types.d.ts`（不会被当成未声明命名类型落成 `type T = any`）。
+
 - R56′（ty）：内联对象类型里的 `?` 不再被丢掉——`@returns {{result: string, errMsg?: string}}`
   发成 `errMsg?: string` 而不是 `errMsg: string`。语料里 19 处 `@returns` 早就写了 `?:`，
   之前全被解析器抹平，导致每个只构造部分字段的 return 报 TS2741（37 → 23）。

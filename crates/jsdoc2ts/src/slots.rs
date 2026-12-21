@@ -78,6 +78,10 @@ pub struct FnReport {
     pub slots: Vec<Slot>,
     /// Bool ⊔ payload 的哨兵写法（R19′）
     pub sentinel: bool,
+    /// `@template` 声明的类型参数（R60′），按声明顺序
+    pub type_params: Vec<String>,
+    /// 形参列表 `(` 的字节偏移（0 = 无参数表），发泛型时插在这里
+    pub params_at: u32,
 }
 
 impl FnReport {
@@ -507,6 +511,8 @@ impl<'c, 'a> FnCollector<'c, 'a> {
             async_,
             slots,
             sentinel,
+            type_params: doc.map(|d| d.type_params.clone()).unwrap_or_default(),
+            params_at: params.map(|p| p.span.start).unwrap_or(0),
         });
     }
 }

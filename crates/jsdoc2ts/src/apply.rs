@@ -145,6 +145,19 @@ pub fn render(
         }
     }
 
+    // ①′ 泛型参数（R60′）：`@template T` → `function f<T>(...)`
+    for f in fns {
+        if f.type_params.is_empty() || f.params_at == 0 || f.kind == "arrow" {
+            continue;
+        }
+        annotations += 1;
+        edits.push(Edit {
+            start: f.params_at,
+            end: f.params_at,
+            text: format!("<{}>", f.type_params.join(", ")),
+        });
+    }
+
     // ② import 归一：别名 → 相对路径（无扩展名）
     let mut imps = ImportScan { out: Vec::new() };
     imps.visit_program(&ret.program);
@@ -1271,11 +1284,17 @@ pub fn run(
         }
         exported.insert(rel.clone(), exported_names(src));
         for f in &fns {
+            let mut local: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             for s in &f.slots {
                 if s.kind == SlotKind::Param || s.kind == SlotKind::Ret {
-                    named_types(&sanitize(&s.ty, &typedef_names, &opaque), &mut referenced);
+                    named_types(&sanitize(&s.ty, &typedef_names, &opaque), &mut local);
                 }
             }
+            // `@template T` 的 T 由函数自己声明，不该落成全局 `type T`
+            for tp in &f.type_params {
+                local.remove(tp);
+            }
+            referenced.extend(local);
         }
         let (text, ann, imp, docs, kept, proj_n) = render(
             rel,
@@ -1458,6 +1477,36 @@ mod tests {
         let src: &'static str = Box::leak(src.to_string().into_boxed_str());
         let ret = oxc_parser::Parser::new(alloc, src, SourceType::mjs()).parse();
         Box::leak(Box::new(ret.program))
+    }
+
+    #[test]
+    fn template_tag_emits_generic_parameters() {
+        // `@template T` 必须落成 `function f<T>(obj: T): T`，
+        // 否则 T 会被当成未声明的命名类型（`type T = any`），泛型白写。
+        let src = "/**\n * @template T\n * @param {T} obj\n * @returns {T}\n */\nfunction ident(obj) {\n  return obj;\n}\n";
+        let fns = crate::slots::analyze_file(
+            "a.js",
+            src,
+            &crate::slots::Ctx {
+                transport_fns: &Default::default(),
+                dsl_ctors: &Default::default(),
+            },
+        )
+        .0;
+        let (text, ..) = render(
+            "a.js",
+            src,
+            &fns,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            None,
+        );
+        assert!(text.contains("function ident<T>(obj: T)"), "{text}");
+        assert!(text.contains(": T"), "返回类型要保住 T: {text}");
+        assert!(!text.contains(": any"), "T 不能被当 any: {text}");
     }
 
     #[test]

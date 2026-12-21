@@ -1,6 +1,6 @@
 //! L0：JSDoc 证据提取。按字节扫注释块，不做正则回溯，也不依赖 AST 注释表。
 
-use crate::ty::{parse_jsdoc, Ty};
+use crate::ty::{self, parse_jsdoc, Ty};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
@@ -23,6 +23,8 @@ pub struct JsDoc {
     pub returns: Option<Ty>,
     pub returns_typed: bool,
     pub throws: Vec<String>,
+    /// `@template T` / `@template T, U` 声明的类型参数（R60′）
+    pub type_params: Vec<String>,
     pub typedefs: BTreeMap<String, Ty>,
 }
 
@@ -104,6 +106,19 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
             } else {
                 rest.trim().to_string()
             });
+        } else if let Some(rest) = line.strip_prefix("@template") {
+            // `@template T` / `@template T,U` / `@template {Object} T`
+            let names = match rest.find('}') {
+                Some(i) => &rest[i + 1..],
+                None => rest,
+            };
+            for n in names.split(',') {
+                let n = n.trim();
+                if !n.is_empty() && ty::is_type_ident(n) && !doc.type_params.iter().any(|x| x == n)
+                {
+                    doc.type_params.push(n.to_string());
+                }
+            }
         } else if let Some(rest) = line.strip_prefix("@typedef") {
             let (ty, _) = parse_type_head(rest);
             let name = rest
@@ -268,4 +283,30 @@ pub fn nearest_before(docs: &[JsDoc], src: &str, offset: u32) -> Option<usize> {
         return None;
     }
     Some(i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_tag_declares_type_params() {
+        let src =
+            "/**\n * @template T\n * @param {T} obj\n * @returns {T}\n */\nfunction f(obj) {}\n";
+        let docs = scan(src);
+        assert_eq!(docs[0].type_params, vec!["T".to_string()]);
+    }
+
+    #[test]
+    fn template_tag_supports_multiple_and_constraint() {
+        let src = "/**\n * @template T, U\n * @template {Object} V\n */\nfunction f(a, b, c) {}\n";
+        let docs = scan(src);
+        assert_eq!(
+            docs[0].type_params,
+            vec!["T".to_string(), "U".to_string(), "V".to_string()]
+        );
+        // 没有 @template 的块不能凭空多出参数
+        let none = scan("/**\n * @param {string} a\n */\nfunction g(a) {}\n");
+        assert!(none[0].type_params.is_empty());
+    }
 }
