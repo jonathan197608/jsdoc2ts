@@ -13,6 +13,7 @@ const USAGE: &str = "\
   analyze   解析全语料 + 三条冻结检查，输出 Report
   apply     生成 out/ts/*.ts（--out 可指定目录）
   check     analyze 门禁 → apply → bun fmt → bun build（不 compile）
+            --fix：先做语义无损的机械化修复（空值守卫 / Date 相减），改的是语料 JS 本身
   build     check + `--compile`；[build] aot=true 时再追加 `--aot`
   report    渲染 MISSING_ANNOTATION.md / PROBLEMS.md
   baseline  按当前报告写基线文件（--out 可指定路径）
@@ -25,6 +26,7 @@ struct Args {
     md: Option<PathBuf>,
     mode: Option<String>,
     out: Option<PathBuf>,
+    fix: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -41,6 +43,7 @@ fn parse_args() -> Result<Args, String> {
     let mut md = None;
     let mut mode = None;
     let mut out = None;
+    let mut fix = false;
 
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -50,6 +53,7 @@ fn parse_args() -> Result<Args, String> {
             "--md" => md = it.next().map(PathBuf::from),
             "--mode" => mode = it.next(),
             "--out" | "-o" => out = it.next().map(PathBuf::from),
+            "--fix" => fix = true,
             other if other.starts_with("--config=") => {
                 config = Some(PathBuf::from(&other["--config=".len()..]))
             }
@@ -74,6 +78,7 @@ fn parse_args() -> Result<Args, String> {
         md,
         mode,
         out,
+        fix,
     })
 }
 
@@ -224,7 +229,7 @@ fn cmd_analyze(args: &Args) -> ExitCode {
 /// `apply`：把 JSDoc + JS 内联改写成 TS，写到 `out/ts`（纯中间产物）。
 fn cmd_apply(args: &Args) -> ExitCode {
     let out = args.out.clone();
-    match jsdoc2ts::apply::run(&args.config, out.as_deref()) {
+    match jsdoc2ts::apply::run(&args.config, out.as_deref(), args.fix) {
         Ok(rep) => {
             println!("{}", rep.line());
             for e in rep.errors.iter().take(10) {
@@ -264,9 +269,9 @@ fn cmd_orch(args: &Args, compile: bool) -> ExitCode {
     }
 
     let rep = if compile {
-        jsdoc2ts::orch::build(&args.config, args.out.as_deref())
+        jsdoc2ts::orch::build(&args.config, args.out.as_deref(), args.fix)
     } else {
-        jsdoc2ts::orch::check(&args.config, args.out.as_deref())
+        jsdoc2ts::orch::check(&args.config, args.out.as_deref(), args.fix)
     };
     let rep = match rep {
         Ok(r) => r,

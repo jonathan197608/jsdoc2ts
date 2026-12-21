@@ -7,6 +7,7 @@ pub mod baseline;
 pub mod config;
 pub mod corpus;
 pub mod error;
+pub mod fix;
 pub mod gate;
 pub mod jsdoc;
 pub mod orch;

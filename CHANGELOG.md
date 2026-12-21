@@ -7,6 +7,17 @@
 
 ### Added
 
+- `check --fix` / `apply --fix`：语义无损的机械化修复，直接改写语料 JS（幂等）。
+  两条规则：①`null-guard`——可空调用结果（按函数的 Ret 槽判定，不看 `@function` 标签）
+  在作用域内没有任何 `!x`/`x == null`/`x?.`/`x ?`/`x ??` 时，语句后插
+  `if (x == null) throw new Error("[callee] x 返回空")`；②`date-arith`——两侧都是 `Date`
+  的 `-`，两侧各补 `.getTime()`（`valueOf()` 与 `getTime()` 逐位相同）。
+  守卫只在"可空 + 作用域内无任何判空/短路 + 真的被解引用（`x.y`/`x[k]`/`x()`）"时插入——
+  三者缺一都跳过，保证 null 路径原本就会抛，插守卫只改错误消息与位置。
+  语料实测：51 个文件、43 条守卫 + 50 个操作数，`tsc --strict` 738 → 555
+  （TS18047 246→114、TS2362/2363 55→5、TS2345 81→80、TS2322 41→40），
+  433 个 JS 全部 `node --check` 通过；TS2739/2741 各 +1 是被收窄后暴露出来的既有契约冲突（归 JSDoc 侧）。
+
 - R55′（apply）：`const X = callee(...)` 且 X 被 `x[expr]` 取用、X 无注解、callee 有 `@returns` 时，
   X 的类型发 `(形状 & Record<string, any>)`。只打开有形状的类型（数组/多臂联合/`any` 不收），
   尾部 `| null`、`| undefined` 摘出来整体加括号（避免优先级吃掉 null）。

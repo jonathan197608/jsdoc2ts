@@ -42,19 +42,28 @@ impl OrchReport {
 }
 
 /// `check`：apply → `bun fmt` → `bun build`（不 compile）。
-pub fn check(config_path: &Path, out_override: Option<&Path>) -> Result<OrchReport, String> {
-    run(config_path, out_override, false)
+pub fn check(
+    config_path: &Path,
+    out_override: Option<&Path>,
+    fix: bool,
+) -> Result<OrchReport, String> {
+    run(config_path, out_override, false, fix)
 }
 
 /// `build`：check 的流程 + `--compile --aot`。
-pub fn build(config_path: &Path, out_override: Option<&Path>) -> Result<OrchReport, String> {
-    run(config_path, out_override, true)
+pub fn build(
+    config_path: &Path,
+    out_override: Option<&Path>,
+    fix: bool,
+) -> Result<OrchReport, String> {
+    run(config_path, out_override, true, fix)
 }
 
 fn run(
     config_path: &Path,
     out_override: Option<&Path>,
     compile: bool,
+    fix: bool,
 ) -> Result<OrchReport, String> {
     let (cfg, base) = Config::load(config_path).map_err(|e| e.to_string())?;
     // 子进程 cwd 就是 `base`，所以传给 bun 的路径必须绝对化，否则 `dev/out/ts` 会解成 `dev/dev/out/ts`
@@ -62,7 +71,7 @@ fn run(
     let mut steps: Vec<Step> = Vec::new();
 
     // ① apply
-    let rep = crate::apply::run(config_path, out_override).map_err(|e| e.to_string())?;
+    let rep = crate::apply::run(config_path, out_override, fix).map_err(|e| e.to_string())?;
     steps.push(Step {
         name: "apply",
         ok: rep.errors.is_empty(),

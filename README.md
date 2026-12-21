@@ -40,6 +40,9 @@ cargo jsdoc2ts baseline --config my.jsdoc2ts.toml --out baseline.json
 # 三段编排：analyze 门禁 → apply → bun fmt → bun build
 # check 只打包（不查类型、不打二进制）；build 加 --compile 出二进制，[build] aot=true 时才加 --aot
 cargo jsdoc2ts check --config my.jsdoc2ts.toml
+
+# --fix：语义无损的机械化修复，直接改语料 JS（幂等，可重复跑）
+cargo jsdoc2ts check --config my.jsdoc2ts.toml --fix
 cargo jsdoc2ts build --config my.jsdoc2ts.toml
 ```
 

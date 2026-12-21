@@ -37,13 +37,25 @@ pub struct ApplyReport {
     pub missing_types: Vec<String>,
     /// L4 投影给调用点变量写上的载荷形状
     pub projected: usize,
+    /// `--fix` 改写的文件数 / 插入的守卫数 / Date 相移数
+    pub fix_files: usize,
+    pub fixed_null_guard: usize,
+    pub fixed_date_arith: usize,
     pub errors: Vec<String>,
 }
 
 impl ApplyReport {
     pub fn line(&self) -> String {
+        let fix = if self.fix_files > 0 {
+            format!(
+                " fix={{files={} null_guard={} date_arith={}}}",
+                self.fix_files, self.fixed_null_guard, self.fixed_date_arith
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "apply: files={} annotations={} imports={} jsdoc_removed={} typedef_docs_kept={} entry={} projected={} missing_types={} errors={}",
+            "apply: files={} annotations={} imports={} jsdoc_removed={} typedef_docs_kept={} entry={} projected={} missing_types={} errors={}{fix}",
             self.files,
             self.annotations,
             self.imports,
@@ -58,14 +70,14 @@ impl ApplyReport {
 }
 
 /// 一条文本编辑：`at` 处插入 `text`，或删除 `[start, end)`。
-struct Edit {
-    start: u32,
-    end: u32,
-    text: String,
+pub(crate) struct Edit {
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    pub(crate) text: String,
 }
 
 /// 应用编辑（按起点逆序，避免偏移漂移）。
-fn apply_edits(src: &str, mut edits: Vec<Edit>) -> String {
+pub(crate) fn apply_edits(src: &str, mut edits: Vec<Edit>) -> String {
     edits.sort_by(|a, b| b.start.cmp(&a.start).then(b.end.cmp(&a.end)));
     let mut out = src.to_string();
     for e in edits {
@@ -1124,6 +1136,7 @@ fn render_tsconfig() -> String {
 pub fn run(
     config_path: &Path,
     out_dir: Option<&Path>,
+    fix: bool,
 ) -> Result<ApplyReport, Box<dyn std::error::Error>> {
     let (cfg, base) = Config::load(config_path)?;
     let root = cfg.corpus_root(&base);
@@ -1192,6 +1205,38 @@ pub fn run(
         .iter()
         .map(|(n, t)| (n.clone(), sanitize(t, &typedef_names, &opaque).render()))
         .collect();
+
+    // `--fix`：语义无损的机械化修复（空值守卫 / Date 相减），改的是语料 JS 本身
+    if fix {
+        // 可空被调者：按每个函数的 Ret 槽（而不是 JSDoc 的 `@function` 标签）取，
+        // 语料里 `golang()` 这类函数只有 `@returns {Promise<Object|null>}`，没有 `@function`
+        let mut nullable_fns: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for (rel, src) in &all {
+            let (fns, _) = slots::analyze_file(rel, src, &ctx);
+            for f in &fns {
+                for s in &f.slots {
+                    if s.kind == SlotKind::Ret && crate::fix::ty_nullable(&s.ty) {
+                        nullable_fns.insert(f.name.clone());
+                    }
+                }
+            }
+        }
+        for (rel, src) in all.iter_mut() {
+            let (edits, f) = crate::fix::plan(src, &nullable_fns);
+            if edits.is_empty() {
+                continue;
+            }
+            let new_src = crate::fix::apply(src, edits);
+            if let Some(x) = files.iter().find(|x| &x.rel == rel) {
+                std::fs::write(&x.abs, &new_src)?;
+            }
+            rep.fix_files += 1;
+            rep.fixed_null_guard += f.null_guard;
+            rep.fixed_date_arith += f.date_arith;
+            *src = new_src;
+        }
+    }
 
     // L4 投影要 SDL：没有就退化成"不投影"（`graphql()` 返回值仍是 `Record<string, any>`）
     let schema = if cfg.projection.schema.is_empty() {
