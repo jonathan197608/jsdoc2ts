@@ -90,3 +90,12 @@ fn broken_type_text_is_not_a_type_name() {
     assert!(ty::is_type_ident("Policy"));
     assert!(ty::is_type_ident("_x1"));
 }
+
+#[test]
+fn set_is_not_an_array() {
+    // `Set<string>` 发成 `string[]` 会丢 `.size`/`.add`/`.has`（语料 TS2339 一批）
+    let t = jsdoc2ts::ty::parse_jsdoc("Set<string>");
+    assert_eq!(t.render(), "Set<string>", "{t:?}");
+    let r = jsdoc2ts::ty::parse_jsdoc("ReadonlySet<Order>");
+    assert_eq!(r.render(), "Set<Order>", "{r:?}");
+}

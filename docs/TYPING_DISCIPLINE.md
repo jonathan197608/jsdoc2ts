@@ -19,9 +19,9 @@
 
 任何提高召回的实现若破坏其中一条，必须登记并给出基线对比。
 
-## 2. R1–R46 处置
+## 2. R1–R50 处置
 
-**35 条原样沿用**：R2–R5、R7–R16、R18、R21–R26、R31–R35、R37–R41、R43–R46。删去所有发射端细节（`Arc<Mutex>`、`Arc<Mutex<T>>`、Rust 错误变体）。
+**35 条原样沿用**：R2–R5、R7–R16、R18、R21–R26、R31–R35、R37–R41、R43–R46；R47′–R50′ 为 0.1.3 新增（见 §3.5）。删去所有发射端细节（`Arc<Mutex>`、`Arc<Mutex<T>>`、Rust 错误变体）。
 
 **11 条需改造**（无弃用条目）：
 
@@ -196,6 +196,16 @@ R45′  函数体既有全形状 `return {...}` 又有空字面量 `return {}` �
 R46′  `@property {T|undefined} k` 与 `@property {T} [k]` → `k?: T`
       语料用 `|undefined` 表达"字段可能缺席"；落成必填的 `k: T | null` 会把每个
       "只构造部分字段"的调用点判成 TS2740，而缺席语义本来就该由 `?` 表达。
+R47′  函数体顶层 `const/let NAME = {…非空字面量}` 且该绑定被成员写入（`x.k = …`、
+      `x.k++`）或动态索引（`x[e]`）→ 绑定处补 `: Record<string, any>`
+      "先占位后填充"是 JS 惯例，而字面量类型只描述构造当时的键（TS7053/TS2339）。
+R48′  `let/var x = null` → `: any`；`const x = null` 不动（`const` 的 null 就是 null）
+      `let x = null` 被 TS 定成 `null` 后，之后每次赋值都是 TS2322/TS7034/TS7005。
+R49′  `catch (e)` → `catch (e: any)`
+      JS 的 catch 参数装任意值，TS 却默认 `unknown`（TS18046 全部来自此）。
+R50′  「只有 JSDoc、后面没有声明」的 `@function` 桩 → 生成 `_globals.d.ts` 的
+      `declare function`（已列在 `[apply] host_globals` 的跳过，避免与 `_host.ts` 重复）
+      语料 `js/rust.js` 用注释声明宿主函数，AST 里什么都没有（TS2304）。
 ```
 
 **为什么 `() => any` 是错的**：它断言"零参数"。语料 `js/util.js` 的 `verifyFuncTemplate(callback, req)` 把回调参数写成 `{Function}`，真实调用是 `verifyFuncTemplate(verify, req)`，`verify` 有形参——`() => any` 于是把每个回调都判成 `TS2345`。`(...args: any[]) => any` 只声明"可被任意参数调用、返回未知"，与 JSDoc 信息量严格相等。
@@ -205,6 +215,10 @@ R46′  `@property {T|undefined} k` 与 `@property {T} [k]` → `k?: T`
 两条规则的判据都可从单文件 AST 直接得到（`Function` 字面量 / `ObjectExpression` 空 `properties`），无跨文件依赖、无猜测成分，因此不进 `undetermined`、不计入 R30′ 债务。
 
 **R46′ 的判据只有 JSDoc 文本本身**：`@property` 的类型原文里出现 `undefined` 联合臂（或不带类型的 `[k]` 方括号名）。`{string|null}` 仍是必填的 `k: string | null`——`null` 是"有值的空"，`undefined` 才是"没这个键"，两者不合并。语料实测该族误报 TS2740 73 → 22（余 16 处是 `Order` 这类"声明全形状、函数体 `|| {}` 兜底"的真实契约冲突，属语料侧待定）。
+
+**R47′/R48′ 为什么不是"放宽"**：JS 里"先 `{}` 占位、再逐字段填"和"`let x = null` 之后再赋值"都是主流写法，tsc 对字面量/`null` 初值给出的窄类型描述的是**构造那一刻**，不是绑定的一生。补 `Record<string, any>` / `any` 只是把"这一刻"改回"这一生"，读端拿到的仍是原字段类型，未引入新的断言。二者判据都在单文件 AST 内（顶层声明 + 同函数体内的写/索引），无跨文件依赖。
+
+**R50′ 的边界**：只为"有 `@function` JSDoc、紧跟其后不是声明"的块发 `declare function`；已有实现（`function`/`const`/`class`…）的块仍由槽类发射，绝不重复声明。生成物落在 `_globals.d.ts`，与 `_host.ts`（运行时注入）分工：前者是"编译期已知的宿主声明"，后者是"运行时真实挂载"。
 
 ## 4. 类型格
 

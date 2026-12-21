@@ -7,6 +7,23 @@
 
 ### Fixed
 
+- R47′：函数体顶层"非空对象字面量 + 事后成员写入/动态索引"的绑定，补 `: Record<string, any>`。
+  语料 TS7053 210 → 135、TS2339 连带 −43。
+- R48′：`let/var x = null` 补 `: any`（`const x = null` 不动）。语料 40 处 `let x = null` 的
+  TS7034/TS7005/TS2322 归零。
+- R49′：`catch (e)` → `catch (e: any)`。语料 TS18046 56 → 0。
+- R50′：只有 `@function` JSDoc、后面没有声明的宿主桩，生成 `_globals.d.ts` 的
+  `declare function`（与 `[apply] host_globals` 去重）。语料 TS2304 47 → 11。
+- `Set<T>` / `ReadonlySet<T>` 不再按数组发射（`T[]` 丢 `.size`/`.add`/`.has`），改发
+  `Set<T>`。
+- 槽收集器：`return null` 与"含 `any` 的证据"join 时不再把 `any` 丢掉（此前只剩 `null`，
+  TS 在 `if (!resp)` 收窄成 `never`，全站 `Property 'x' does not exist on type 'never'`）。
+  语料 13 处 `): Promise<null>` 与 22 条 never 系错误归零。
+- 新增回归用例：`apply.rs` 内 catch / widen / empty-init / host-stub 七条，
+  `tests/type_parse.rs::set_is_not_an_array`。
+
+### Fixed
+
 - R44′：`{Function}` / `{function}` 不再渲成 `() => any`（断言"零参数"，把每个真实回调都判成
   `TS2345`），改为 `(...args: any[]) => any`。语料实测该族误报 60 处归零。
 - R45′：函数体内既有全形状 `return {...}` 又有空字面量 `return {}` 时，返回类型发

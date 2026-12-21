@@ -326,7 +326,9 @@ pub fn parse_jsdoc(raw: &str) -> Ty {
             "Record" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
             "Object" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
             "Map" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
-            "Set" | "ReadonlySet" => Ty::Array(Box::new(join_all(inner))),
+            // `Set` 不是数组：发成 `T[]` 会丢 `.size`/`.add`/`.has`（TS2339），
+            // 也把 `new Set(...)` 的返回值按数组对待。真类型比"像数组"更诚实。
+            "Set" | "ReadonlySet" => Ty::Named(format!("Set<{}>", join_all(inner).render())),
             _ => Ty::Named(s.to_string()),
         };
     }

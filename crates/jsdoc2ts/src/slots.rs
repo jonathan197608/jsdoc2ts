@@ -462,13 +462,19 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                 (t, Source::Jsdoc, unresolved)
             }
             _ => {
+                // 有一条 return 推不出类型（⊥）时，join 会把它当"没有证据"丢掉，
+                // 于是 `return null` + `return someAnyChain` 只剩 `null`（TS 里就是 `never`
+                // 的来源）。可空侧被 ⊥ 收窄，是"把不知道写成确定"，必须退回 `any`。
+                let has_unknown = ret_tys.iter().any(|t| t.is_unknown());
                 let mut joined = ty::join_all(ret_tys.clone());
                 // 早退 `return {}` 与全形状 return 并存：发 Partial，否则调用方拿到的是
                 // 一份自己另一条分支都不满足的类型（TS2740）。
                 if empty_obj_ret && matches!(&joined, Ty::Obj(f) if !f.is_empty()) {
                     joined = Ty::Partial(Box::new(joined));
                 }
-                if joined.is_resolved() {
+                if has_unknown && joined.nullable() {
+                    (Ty::Unknown, Source::Any, false)
+                } else if joined.is_resolved() {
                     (joined, Source::Inferred, false)
                 } else {
                     (Ty::Unknown, Source::Any, false)

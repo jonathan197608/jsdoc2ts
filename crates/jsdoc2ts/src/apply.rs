@@ -17,6 +17,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{walk, Visit};
 use oxc_span::{GetSpan, SourceType};
+use oxc_syntax::scope::ScopeFlags;
 
 use crate::config::{Apply, Config};
 use crate::corpus;
@@ -137,6 +138,29 @@ pub fn render(
     arrows.visit_program(&ret.program);
     let mut empties: Vec<(u32, String)> = Vec::new();
     EmptyInitScan { out: &mut empties }.visit_program(&ret.program);
+    let mut catches = CatchScan { out: Vec::new() };
+    catches.visit_program(&ret.program);
+    for at in catches.out {
+        annotations += 1;
+        edits.push(Edit {
+            start: at,
+            end: at,
+            text: ": any".to_string(),
+        });
+    }
+    let mut widens = WidenScan { out: Vec::new() };
+    for s in &ret.program.body {
+        widens.out.extend(scan_widen(std::slice::from_ref(s)));
+    }
+    widens.visit_program(&ret.program);
+    for (at, text) in widens.out {
+        annotations += 1;
+        edits.push(Edit {
+            start: at,
+            end: at,
+            text,
+        });
+    }
     for (at, text) in empties {
         annotations += 1;
         edits.push(Edit {
@@ -272,18 +296,27 @@ impl<'a, 'b> Visit<'b> for ArrowScan<'a> {
     }
 }
 
-/// 空字面量初值补类型：`let list = []` → `let list: any[] = []`，`let m = {}` → `let m: Record<string, any> = {}`。
-/// 不补会在 `tsc` / `bun build --compile` 里吃 TS7034 / TS7005。
+/// "先占位后填充"的初值补类型（R48′）：
+/// `let list = []` → `any[]`、`let m = {}` → `Record<string, any>`、
+/// `let x = null` → `any`（`let`/`var` 才有意义；`const x = null` 就是 null）。
+///
+/// 不补会在 tsc 里吃 TS7034 / TS7005 / TS2322：`let x = null` 被定成 `null`，
+/// 之后任何赋值都是"string 不能赋给 null"。
 struct EmptyInitScan<'a> {
     out: &'a mut Vec<(u32, String)>,
 }
 
 impl<'b> Visit<'b> for EmptyInitScan<'_> {
-    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'b>) {
-        if it.type_annotation.is_some() {
-            return walk::walk_variable_declarator(self, it);
-        }
-        if let (BindingPattern::BindingIdentifier(bi), Some(init)) = (&it.id, &it.init) {
+    fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'b>) {
+        // `const` 的 null 初值是"真的就是 null"，只有可复赋值的 let/var 才需要放宽
+        let mutable = !matches!(it.kind, VariableDeclarationKind::Const);
+        for d in &it.declarations {
+            if d.type_annotation.is_some() {
+                continue;
+            }
+            let (BindingPattern::BindingIdentifier(bi), Some(init)) = (&d.id, &d.init) else {
+                continue;
+            };
             match init {
                 Expression::ArrayExpression(a) if a.elements.is_empty() => {
                     self.out.push((bi.span.end, ": any[]".to_string()));
@@ -292,10 +325,16 @@ impl<'b> Visit<'b> for EmptyInitScan<'_> {
                     self.out
                         .push((bi.span.end, ": Record<string, any>".to_string()));
                 }
+                Expression::NullLiteral(_) if mutable => {
+                    self.out.push((bi.span.end, ": any".to_string()));
+                }
+                Expression::Identifier(id) if mutable && id.name.as_str() == "undefined" => {
+                    self.out.push((bi.span.end, ": any".to_string()));
+                }
                 _ => {}
             }
         }
-        walk::walk_variable_declarator(self, it);
+        walk::walk_variable_declaration(self, it);
     }
 }
 
@@ -350,6 +389,198 @@ fn relative_spec(from: &str, target: &str) -> String {
     } else {
         format!("./{joined}")
     }
+}
+
+/// `catch (e)` → `catch (e: any)`。
+/// JS 的 catch 参数本来就能装任何值，TS 却默认 `unknown`（TS18046 全是这一条）；
+/// 发 `any` 是"照实描述"，且一处插入就覆盖整个语料的 catch 面。
+struct CatchScan {
+    out: Vec<u32>,
+}
+
+impl<'a> Visit<'a> for CatchScan {
+    fn visit_catch_clause(&mut self, it: &CatchClause<'a>) {
+        if let Some(p) = &it.param {
+            if p.type_annotation.is_none() {
+                if let BindingPattern::BindingIdentifier(id) = &p.pattern {
+                    self.out.push(id.span.end);
+                }
+            }
+        }
+        walk::walk_catch_clause(self, it);
+    }
+}
+
+/// 本地对象字面量被"事后改造"的补类型（R47′）。
+///
+/// `const r = { code, msg }` 之后再 `r.data = ...` / `r[key]`，tsc 给 `r` 定的是构造当时的字面量类型，
+/// 后面每一次写/动态读都是 TS2339 / TS7053。JS 里这就是"先占位后填充"的常见写法，
+/// 类型上唯一诚实的表达是给它一个开放键位：`Record<string, any>`。
+///
+/// 只处理"同一函数体内、顶层 const/let、非空字面量初值、且被成员赋值或动态索引"的绑定；
+/// 空字面量已由 `EmptyInitScan` 覆盖。
+struct WidenScan {
+    out: Vec<(u32, String)>,
+}
+
+impl<'a> Visit<'a> for WidenScan {
+    fn visit_function(&mut self, it: &Function<'a>, _flags: ScopeFlags) {
+        if let Some(b) = &it.body {
+            self.out.extend(scan_widen(&b.statements));
+        }
+        walk::walk_function(self, it, _flags);
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        if let ArrowFunctionBody::FunctionBody(b) = &it.body {
+            self.out.extend(scan_widen(&b.statements));
+        }
+        walk::walk_arrow_function_expression(self, it);
+    }
+}
+
+/// 单个函数体（或程序顶层）的一次扫描：先收候选字面量绑定，再看谁被成员写入/动态索引。
+fn scan_widen(body: &[Statement<'_>]) -> Vec<(u32, String)> {
+    let mut decls = DeclScan { out: Vec::new() };
+    for s in body {
+        decls.visit_statement(s);
+    }
+    if decls.out.is_empty() {
+        return Vec::new();
+    }
+    let mut used = UsedScan {
+        assigned: std::collections::BTreeSet::new(),
+        computed: std::collections::BTreeSet::new(),
+    };
+    for s in body {
+        used.visit_statement(s);
+    }
+    let mut out = Vec::new();
+    for (name, at) in decls.out {
+        if used.assigned.contains(&name) || used.computed.contains(&name) {
+            out.push((at, ": Record<string, any>".to_string()));
+        }
+    }
+    out
+}
+
+/// 候选：函数体顶层、`const/let/var NAME = {…}` 的非空对象字面量。
+struct DeclScan {
+    out: Vec<(String, u32)>,
+}
+
+impl<'a> Visit<'a> for DeclScan {
+    // 不下钻嵌套函数：各自的 body 由 WidenScan 单独扫
+    fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _it: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if it.type_annotation.is_none() {
+            if let (BindingPattern::BindingIdentifier(bi), Some(Expression::ObjectExpression(o))) =
+                (&it.id, &it.init)
+            {
+                if !o.properties.is_empty() {
+                    self.out.push((bi.name.as_str().to_string(), bi.span.end));
+                }
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+}
+
+/// 谁被 `x.k = …` 写过，谁被 `x[expr]` 动态取过。
+struct UsedScan {
+    assigned: std::collections::BTreeSet<String>,
+    computed: std::collections::BTreeSet<String>,
+}
+
+fn ident_name(e: &Expression<'_>) -> Option<String> {
+    match e {
+        Expression::Identifier(id) => Some(id.name.as_str().to_string()),
+        _ => None,
+    }
+}
+
+impl<'a> Visit<'a> for UsedScan {
+    fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _it: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        if let Some(m) = it.left.as_member_expression() {
+            if let Some(n) = ident_name(m.object()) {
+                self.assigned.insert(n);
+            }
+        }
+        walk::walk_assignment_expression(self, it);
+    }
+
+    fn visit_update_expression(&mut self, it: &UpdateExpression<'a>) {
+        if let Some(m) = it.argument.as_member_expression() {
+            if let Some(n) = ident_name(m.object()) {
+                self.assigned.insert(n);
+            }
+        }
+        walk::walk_update_expression(self, it);
+    }
+
+    fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
+        if it.is_computed() {
+            if let Some(n) = ident_name(it.object()) {
+                self.computed.insert(n);
+            }
+        }
+        walk::walk_member_expression(self, it);
+    }
+}
+
+/// `@function` 桩：只有 JSDoc、后面没有函数体的声明（语料 `js/rust.js` 那种）。
+///
+/// 这些名字在语料里当全局直接调用，AST 里却什么都没有 —— 不补声明就是 TS2304。
+/// 它们的参数/返回在 JSDoc 里已经写全了，直接翻译成 `declare function` 即可。
+fn scan_host_stubs(src: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for d in jsdoc::scan(src) {
+        let Some(name) = d.function_name.clone() else {
+            continue;
+        };
+        // 后面紧跟声明的，是正常函数（槽由 slots 出），不是桩
+        let tail = src[d.end as usize..].trim_start();
+        let declared = [
+            "function ",
+            "async ",
+            "const ",
+            "let ",
+            "var ",
+            "export ",
+            "class ",
+        ]
+        .iter()
+        .any(|k| tail.starts_with(k));
+        if declared || tail.is_empty() {
+            continue;
+        }
+        let is_async = src[d.start as usize..d.end as usize].contains("Promise<");
+        let params: Vec<String> = d
+            .params
+            .iter()
+            .map(|p| {
+                let ty = p.ty.render();
+                let mark = if p.optional { "?" } else { "" };
+                format!("{}{mark}: {ty}", p.name)
+            })
+            .collect();
+        let ret = d.returns.clone().unwrap_or(crate::ty::Ty::Unknown).render();
+        let ret = if is_async && !ret.starts_with("Promise<") {
+            format!("Promise<{ret}>")
+        } else {
+            ret
+        };
+        out.push((
+            name.clone(),
+            format!("declare function {name}({}): {ret};", params.join(", ")),
+        ));
+    }
+    out
 }
 
 /// 生成 `_host.ts`：运行时注入的宿主层（`debug`/`uuid` 等）。类型用 `declare global`。
@@ -752,8 +983,20 @@ pub fn run(
 
     // 第二遍：改写并落盘
     let mut referenced: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut stubs: BTreeMap<String, String> = BTreeMap::new();
     for (rel, src) in &all {
         let (fns, _errf) = slots::analyze_file(rel, src, &ctx);
+        // lib 里只有 JSDoc 的宿主桩（`@function gql` 这种）→ 落 `_globals.d.ts`
+        if cfg
+            .libs
+            .roots
+            .iter()
+            .any(|r| rel.starts_with(&format!("{r}/")) || rel == r)
+        {
+            for (n, decl) in scan_host_stubs(src) {
+                stubs.entry(n).or_insert(decl);
+            }
+        }
         exported.insert(rel.clone(), exported_names(src));
         for f in &fns {
             for s in &f.slots {
@@ -820,6 +1063,21 @@ pub fn run(
         .filter(|n| !typedefs.contains_key(n) && !known.contains(n) && crate::ty::is_type_ident(n))
         .collect();
     rep.missing_types = missing.iter().cloned().collect();
+
+    // 宿主桩：已经列在 `[apply] host_globals` 里的不重复声明（`_host.ts` 已发）
+    for g in &cfg.apply.host_globals {
+        stubs.remove(g);
+    }
+    let mut globals = String::from(
+        "// 由 jsdoc2ts 生成，勿手改。\n\
+         // 只在 JSDoc 里声明过、AST 里没有函数体的宿主函数（`js/rust.js` 那种）。\n\
+         // 运行时由宿主注入，这里只负责让类型系统看得见它们。\n\n",
+    );
+    for decl in stubs.values() {
+        globals.push_str(decl);
+        globals.push('\n');
+    }
+    std::fs::write(out.join("_globals.d.ts"), globals)?;
 
     std::fs::write(
         out.join("_types.d.ts"),
@@ -918,5 +1176,73 @@ mod tests {
         assert!(out.contains("task_center_user_pk?: string;"), "{out}");
         assert!(out.contains("acc_name?: string;"), "{out}");
         assert!(!out.contains("string | null"), "{out}");
+    }
+
+    fn parse_js(src: &str) -> &'static oxc_ast::ast::Program<'static> {
+        // 测试里泄漏 allocator，让 AST 活到进程结束
+        let alloc: &'static Allocator = Box::leak(Box::new(Allocator::default()));
+        let src: &'static str = Box::leak(src.to_string().into_boxed_str());
+        let ret = oxc_parser::Parser::new(alloc, src, SourceType::mjs()).parse();
+        Box::leak(Box::new(ret.program))
+    }
+
+    #[test]
+    fn catch_param_gets_any() {
+        let program = parse_js("try { f() } catch (e) { g(e) }");
+        let mut scan = CatchScan { out: Vec::new() };
+        scan.visit_program(program);
+        assert_eq!(scan.out.len(), 1, "catch (e) 必须补 : any");
+    }
+
+    #[test]
+    fn typed_catch_param_is_left_alone() {
+        let program = parse_js("try { f() } catch (e: any) { g(e) }");
+        let mut scan = CatchScan { out: Vec::new() };
+        scan.visit_program(program);
+        assert!(scan.out.is_empty());
+    }
+
+    #[test]
+    fn mutated_object_literal_is_widened() {
+        let program = parse_js("const r = { code: 1 }; r.data = 2; r[key] = 3;");
+        let got = scan_widen(&program.body);
+        assert_eq!(got.len(), 1, "成员写入/动态索引都要触发放宽: {got:?}");
+        assert!(got[0].1.contains("Record<string, any>"));
+    }
+
+    #[test]
+    fn untouched_object_literal_is_not_widened() {
+        let program = parse_js("const r = { code: 1 }; f(r.code);");
+        assert!(scan_widen(&program.body).is_empty());
+    }
+
+    #[test]
+    fn empty_init_only_relaxes_mutable_bindings() {
+        let program = parse_js("let a = null; var b = {}; let d = []; const c = null;");
+        let mut out = Vec::new();
+        EmptyInitScan { out: &mut out }.visit_program(program);
+        let marks: Vec<&str> = out.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(marks.contains(&": any"), "let x = null 要放宽: {marks:?}");
+        assert!(marks.contains(&": Record<string, any>"));
+        assert!(marks.contains(&": any[]"));
+        assert_eq!(out.len(), 3, "const x = null 不动: {marks:?}");
+    }
+
+    #[test]
+    fn jsdoc_only_stub_becomes_declare_function() {
+        let src = "\n/**\n * 调宿主。\n * @function gql\n * @param {string} query\n * @returns {Promise<Golang>} 结果\n */\n\n// 实现由宿主提供\nconst y = 1;\n";
+        let got = scan_host_stubs(src);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].1.starts_with("declare function gql(query: string)"),
+            "{:?}",
+            got[0].1
+        );
+    }
+
+    #[test]
+    fn declared_function_is_not_a_stub() {
+        let src = "\n/**\n * @function debug\n * @param {string} a\n */\nfunction debug(a) {}\n";
+        assert!(scan_host_stubs(src).is_empty());
     }
 }
