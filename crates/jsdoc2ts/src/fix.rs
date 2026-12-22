@@ -22,13 +22,15 @@ use oxc_syntax::scope::ScopeFlags;
 
 use crate::apply::{apply_edits, Edit};
 
-/// 一次 `--fix` 的结果。
-#[derive(Default, Clone, Copy)]
+/// 一次机械修复的结果。
+#[derive(Default, Clone)]
 pub(crate) struct FixReport {
     /// 插入的空值守卫条数
     pub null_guard: usize,
     /// `Date` 相减改 `.getTime()` 的操作数个数
     pub date_arith: usize,
+    /// 逐条清单（`行: 变量 <- 被调者 / 动作`），落进 `out/FIXES.md` 供审阅
+    pub items: Vec<String>,
 }
 
 /// 候选：一个可空调用结果的绑定。
@@ -249,6 +251,12 @@ fn line_indent(src: &str, pos: u32) -> String {
         .collect()
 }
 
+/// 1 起算的行号（清单里给人看）。
+fn line_of(src: &str, pos: u32) -> usize {
+    let pos = (pos as usize).min(src.len());
+    src[..pos].bytes().filter(|b| *b == b'\n').count() + 1
+}
+
 /// `@returns` 里是否出现空值臂（`Opt` 或 `| null`）。渲染文本会把
 /// `Record<string, any> | null` 简化成 `any`，判可空必须看 `Ty` 本身。
 pub(crate) fn ty_nullable(t: &crate::ty::Ty) -> bool {
@@ -303,6 +311,12 @@ pub(crate) fn plan(src: &str, nullable_fns: &BTreeSet<String>) -> (Vec<Edit>, Fi
             continue;
         }
         let indent = line_indent(src, c.stmt_end);
+        rep.items.push(format!(
+            "L{} `{}` <- `{}()` → 插 null 守卫",
+            line_of(src, c.stmt_end),
+            c.name,
+            c.callee
+        ));
         edits.push(Edit {
             start: c.stmt_end,
             end: c.stmt_end,
@@ -317,6 +331,8 @@ pub(crate) fn plan(src: &str, nullable_fns: &BTreeSet<String>) -> (Vec<Edit>, Fi
 
     // Date 相减：两侧补 `.getTime()`（插入式，幂等）
     for end in &scan.operands {
+        rep.items
+            .push(format!("L{} 操作数 → 补 `.getTime()`", line_of(src, *end)));
         edits.push(Edit {
             start: *end,
             end: *end,

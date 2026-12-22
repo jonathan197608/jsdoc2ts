@@ -714,7 +714,7 @@ pub fn imported_names(src: &str, rel: &str) -> BTreeSet<String> {
     }
     impl<'a> Visit<'a> for ImportScan {
         fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
-            for group in &it.specifiers {
+            if let Some(group) = &it.specifiers {
                 for sp in group.iter() {
                     match sp {
                         ImportDeclarationSpecifier::ImportSpecifier(s) => {

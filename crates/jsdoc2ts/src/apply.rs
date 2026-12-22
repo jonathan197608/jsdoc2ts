@@ -43,6 +43,12 @@ pub struct ApplyReport {
     pub fix_files: usize,
     pub fixed_null_guard: usize,
     pub fixed_date_arith: usize,
+    /// 只体现在 `out/ts` 的机械修复（语料 JS 一字不动）
+    pub projected_fix_files: usize,
+    pub projected_null_guard: usize,
+    pub projected_date_arith: usize,
+    /// 逐条机械修复清单（`rel: L12 ...`），落进 `out/FIXES.md`
+    pub fix_items: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -56,6 +62,15 @@ impl ApplyReport {
         } else {
             String::new()
         };
+        let pf = if self.projected_fix_files > 0 {
+            format!(
+                " proj_fix={{files={} null_guard={} date_arith={}}}",
+                self.projected_fix_files, self.projected_null_guard, self.projected_date_arith
+            )
+        } else {
+            String::new()
+        };
+        let fix = format!("{fix}{pf}");
         format!(
             "apply: files={} annotations={} imports={} jsdoc_removed={} typedef_docs_kept={} entry={} projected={} host_imports={} missing_types={} errors={}{fix}",
             self.files,
@@ -132,8 +147,13 @@ pub fn render(
                 && s.widen_keys
                 && ty != "any"
                 && ty != "unknown"
+                && ty != "{}"
                 && !ty.contains("Record<string, any>")
                 && !ty.contains('&')
+                // 数组本来就能被索引（数字键），加索引签名只会让 `string[]` 之类传不进来
+                && !ty.starts_with('[')
+                && !ty.starts_with("Array<")
+                && !ty.ends_with("[]")
             {
                 let base = if ty.contains(" | ") {
                     format!("({ty})")
@@ -1373,6 +1393,31 @@ fn render_nodes(s: &mut String, m: &BTreeMap<String, Node>, depth: usize) {
     }
 }
 
+/// `out/FIXES.md`：投影侧机械修复的逐条清单（语料 JS 不动，只改 `out/ts`）。
+fn render_fixes_md(rep: &ApplyReport) -> String {
+    let mut s = String::new();
+    s.push_str("# 投影侧机械修复清单\n\n");
+    s.push_str(
+        "这些改写**只出现在 `out/ts`**，语料 JS 一字未动。每条都是运行时等价的插入式改写：\n\n",
+    );
+    s.push_str("- `null-guard`：可空调用结果在作用域内从不判空却直接被解引用时，语句后插 `if (x == null) throw`。原本 null 走到解引用就会抛 `TypeError`，改动只涉及抛错点与消息。\n");
+    s.push_str(
+        "- `date-arith`：两侧都是 `Date` 的 `-` 各补 `.getTime()`（与 `valueOf()` 逐位相同）。\n\n",
+    );
+    s.push_str(&format!(
+        "本轮：文件 **{}** / null 守卫 **{}** / Date 操作数 **{}**\n\n",
+        rep.projected_fix_files, rep.projected_null_guard, rep.projected_date_arith
+    ));
+    if rep.fix_items.is_empty() {
+        s.push_str("（本轮没有需要修复的位置）\n");
+        return s;
+    }
+    for it in &rep.fix_items {
+        s.push_str(&format!("- {it}\n"));
+    }
+    s
+}
+
 fn render_tsconfig() -> String {
     "{\n\
      \x20 // 由 jsdoc2ts 生成：out/ts 是纯中间产物，只用来做类型检查/编译\n\
@@ -1485,8 +1530,11 @@ pub fn run(
             .or_insert_with(|| sanitize(t, &typedef_names, &opaque).render());
     }
 
-    // `--fix`：语义无损的机械化修复（空值守卫 / Date 相减），改的是语料 JS 本身
-    if fix {
+    // `--fix` 的两层含义：
+    //   ① 恒做（投影侧）：语义无损的机械修复只应用到**内存中的源码**，只体现在 `out/ts`；
+    //   ② `fix=true`：额外把修复写回语料 JS 本身。
+    // 语料一字不动也能让 `out/ts` 过 strict —— 这是"最终产物只有 TS"路线的默认形态。
+    {
         // 可空被调者：按每个函数的 Ret 槽（而不是 JSDoc 的 `@function` 标签）取，
         // 语料里 `golang()` 这类函数只有 `@returns {Promise<Object|null>}`，没有 `@function`
         let mut nullable_fns: std::collections::BTreeSet<String> =
@@ -1507,12 +1555,20 @@ pub fn run(
                 continue;
             }
             let new_src = crate::fix::apply(src, edits);
-            if let Some(x) = files.iter().find(|x| &x.rel == rel) {
-                std::fs::write(&x.abs, &new_src)?;
+            if fix {
+                if let Some(x) = files.iter().find(|x| &x.rel == rel) {
+                    std::fs::write(&x.abs, &new_src)?;
+                }
+                rep.fix_files += 1;
+                rep.fixed_null_guard += f.null_guard;
+                rep.fixed_date_arith += f.date_arith;
             }
-            rep.fix_files += 1;
-            rep.fixed_null_guard += f.null_guard;
-            rep.fixed_date_arith += f.date_arith;
+            rep.projected_fix_files += 1;
+            rep.projected_null_guard += f.null_guard;
+            rep.projected_date_arith += f.date_arith;
+            for it in &f.items {
+                rep.fix_items.push(format!("{rel} {it}"));
+            }
             *src = new_src;
         }
     }
@@ -1654,6 +1710,12 @@ pub fn run(
     std::fs::write(out.join("_host.ts"), render_host(&cfg.apply, &root))?;
     // 入口注册表（`_entry.ts` / ROUTES）由入口项目负责生成，本工具只负责转 TS。
     std::fs::write(out.join("tsconfig.json"), render_tsconfig())?;
+    // 机械修复清单：与 `ts/` 同级的 `FIXES.md`（只投影、语料不动），供逐条审阅与回归比对
+    let fixes_dir = out
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| out.clone());
+    std::fs::write(fixes_dir.join("FIXES.md"), render_fixes_md(&rep))?;
     rep.entry_files = files
         .iter()
         .filter(|f| {

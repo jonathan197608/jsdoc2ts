@@ -7,6 +7,15 @@
 
 ### Added
 
+- 投影侧机械修复（`apply`）：`check`/`apply` **恒**在投影阶段做 `null-guard` 与 `date-arith`，
+  改写只写进 `out/ts`，**语料 JS 一字不动**。`--fix` 语义收窄为"把这些改写也写回语料"，默认关闭。
+  `null-guard`：可空调用结果（按 Ret 槽判定）在同一函数作用域内从不判空却直接被 `x.y`/`x[k]`/`x()`
+  解引用时，声明语句后插 `if (x == null) throw`——null 走到解引用本来必抛 `TypeError`，改动只涉及
+  抛错点与消息；`date-arith`：`Date - Date` 两侧各补 `.getTime()`。语料实测 51 文件、43 条守卫 +
+  50 个操作数，`tsc --strict` **627 → 444**（TS18047 246→114、TS2362 29→5），lib 52 → 35。
+- 修复清单 `out/FIXES.md`（与 `ts/` 同级，不进公仓）：逐条记 `文件 L行 变量 <- 被调者 → 动作`，
+  便于对照语料行号审阅；`apply` 报告同时给出 `proj_fix={files, null_guard, date_arith}`。
+
 - R34（slots/apply）：形参在**本函数体**内被 `x[expr]` 动态索引时，声明处打开键位
   `T & Record<string, any>`（原形状一字不改）。语料里 `for (const k in order) order[k]`
   是常见写法，`@param {Order}` 却是固定形状，两者冲突就报 TS7053；`Order` 是语料级
