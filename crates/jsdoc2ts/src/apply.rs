@@ -554,6 +554,7 @@ fn scan_widen(body: &[Statement<'_>]) -> Vec<(u32, String)> {
     let mut used = UsedScan {
         assigned: std::collections::BTreeSet::new(),
         computed: std::collections::BTreeSet::new(),
+        deep: true,
     };
     for s in body {
         used.visit_statement(s);
@@ -580,6 +581,7 @@ fn scan_widen_program(program: &Program<'_>) -> Vec<(u32, String)> {
     let mut used = UsedScan {
         assigned: std::collections::BTreeSet::new(),
         computed: std::collections::BTreeSet::new(),
+        deep: true,
     };
     used.visit_program(program);
     let mut out = Vec::new();
@@ -619,6 +621,11 @@ impl<'a> Visit<'a> for DeclScan {
 struct UsedScan {
     assigned: std::collections::BTreeSet<String>,
     computed: std::collections::BTreeSet<String>,
+    /// 是否下钻嵌套函数。**必须为 true**：`const MAP = {…}` 在顶层（或外层函数）声明、
+    /// 被内层函数 `MAP[k]` 取用，是语料里最常见的形状（`EOP019_CERT_TYPE_MAP`）。
+    /// 此前这里和 `DeclScan` 一样不下钻，导致 `scan_widen_program` 的"顶层声明 × 全程序使用"
+    /// 实际只看顶层语句，CHANGELOG 里"R47′ 扩到程序顶层贡献 0"就是这么来的。
+    deep: bool,
 }
 
 fn ident_name(e: &Expression<'_>) -> Option<String> {
@@ -629,8 +636,17 @@ fn ident_name(e: &Expression<'_>) -> Option<String> {
 }
 
 impl<'a> Visit<'a> for UsedScan {
-    fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
-    fn visit_arrow_function_expression(&mut self, _it: &ArrowFunctionExpression<'a>) {}
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        if self.deep {
+            walk::walk_function(self, it, flags);
+        }
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        if self.deep {
+            walk::walk_arrow_function_expression(self, it);
+        }
+    }
 
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
         if let Some(m) = it.left.as_member_expression() {
@@ -1789,6 +1805,20 @@ mod tests {
         assert_eq!(widen_shape("{a} | {b}", &none), None);
         assert_eq!(widen_shape("any", &none), None);
         assert_eq!(widen_shape("Record<string, any>", &none), None);
+    }
+
+    /// R47′/R34：顶层 `const MAP = {…}` 被**内层函数** `MAP[k]` 取用时，必须打开键位。
+    /// 此前 `UsedScan` 不下钻嵌套函数，"顶层声明 × 全程序使用"实际只看顶层语句。
+    #[test]
+    fn computed_use_inside_nested_function_is_seen() {
+        let src = "const MAP = { a: \"1\", b: \"2\" };\nfunction f(k) { return MAP[k]; }\n";
+        let alloc = Allocator::default();
+        let ret = oxc_parser::Parser::new(&alloc, src, SourceType::default()).parse();
+        let got = scan_widen_program(&ret.program);
+        assert!(
+            got.iter().any(|(_, t)| t.contains("Record<string, any>")),
+            "顶层声明被内层函数动态索引时必须打开键位: {got:?}"
+        );
     }
 
     #[test]
