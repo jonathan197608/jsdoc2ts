@@ -26,6 +26,8 @@ pub struct JsDoc {
     /// `@template T` / `@template T, U` 声明的类型参数（R60′）
     pub type_params: Vec<String>,
     pub typedefs: BTreeMap<String, Ty>,
+    /// `@type {T}`：标在变量声明上（`/** @type {X} */ const a = ...`），不跟 `@typedef` 混用
+    pub var_type: Option<Ty>,
 }
 
 impl JsDoc {
@@ -117,6 +119,19 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
                 if !n.is_empty() && ty::is_type_ident(n) && !doc.type_params.iter().any(|x| x == n)
                 {
                     doc.type_params.push(n.to_string());
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("@type") {
+            // `@typedef X` 后面跟的 `@type {object}` 是 typedef 自己的底类型，不是变量的 @type。
+            // 判据用"本块内是否已出现过 @typedef"，不能用跨块的 pending_typedef：
+            // 那玩意在文件里一旦被置位，后面所有块的 `@type` 都会被误跳过。
+            // `{any}` 也要认：`parse_type_head` 对 any 的 typed 标志是 false（它表示"没写类型"），
+            // 但 `/** @type {any} */` 是作者显式要求的宽松，不能当没写。
+            if doc.typedefs.is_empty() && doc.var_type.is_none() {
+                let (raw, _) = take_type_prefix(rest);
+                if !raw.is_empty() {
+                    let (ty, _) = parse_type_head(rest);
+                    doc.var_type = Some(ty);
                 }
             }
         } else if let Some(rest) = line.strip_prefix("@typedef") {

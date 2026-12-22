@@ -308,6 +308,40 @@ pub fn render(
         }
     }
 
+    // 变量级 `/** @type {T} */ const x = ...`：JSDoc 说了类型就按它来，压过工具推断
+    // （`const res = {}` 的 `Record<string, any>`、动态索引对象的开放键位都让位）
+    let mut var_types: BTreeMap<u32, String> = BTreeMap::new();
+    for d in docs.iter() {
+        let Some(ty) = &d.var_type else { continue };
+        let tail = &src[d.end as usize..];
+        let trimmed = tail.trim_start();
+        let off = d.end as usize + (tail.len() - trimmed.len());
+        for kw in ["const ", "let ", "var "] {
+            let Some(rest) = trimmed.strip_prefix(kw) else {
+                continue;
+            };
+            let n = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .unwrap_or(rest.len());
+            if n > 0 {
+                let at = (off + kw.len() + n) as u32;
+                var_types.insert(at, sanitize(ty, typedefs, opaque).render());
+            }
+            break;
+        }
+    }
+    if !var_types.is_empty() {
+        // 同一位置的其他注解（两处都往变量名后插 `: T`）先让位，再由 @type 定稿
+        edits.retain(|e| !(e.start == e.end && var_types.contains_key(&e.start)));
+        for (at, text) in &var_types {
+            edits.push(Edit {
+                start: *at,
+                end: *at,
+                text: format!(": {text}"),
+            });
+        }
+    }
+
     let out = apply_edits(src, edits);
     (
         out,
