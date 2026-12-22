@@ -43,6 +43,9 @@
 
 一键命令：`pwsh tools\debt.ps1`（只读磁盘，秒级）；加 `-Regenerate` 先跑 `check` 再统计（约 8s）。
 
+> 该脚本在本地 `tools/`，默认参数指向本机语料路径，按公仓纪律不入仓（`/tools/` 整体在 `.gitignore`）。
+> 他人 clone 后如需复现，用同名参数覆盖 `-CorpusRoot`/`-OutTs` 即可。
+
 要求：每批结束后六个数字只减不增。
 
 ## 3. 规则总账
