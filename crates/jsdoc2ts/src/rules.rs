@@ -220,7 +220,8 @@ fn decl_covers(declared: &Ty, ev: &Ty) -> bool {
         return arms.iter().all(|a| decl_covers(declared, a));
     }
     let (d, e) = (shape_class(declared), shape_class(ev));
-    matches!(d, "any" | "named") || e == "any" || d == e
+    // `named` 两侧都算覆盖：typedef 未展开、`new Route(...)` 这类构造实例也不比形状
+    matches!(d, "any" | "named") || matches!(e, "any" | "named") || d == e
 }
 
 pub fn fname(f: &FnReport) -> String {
