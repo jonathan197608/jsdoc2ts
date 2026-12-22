@@ -758,12 +758,29 @@ impl<'a> Visit<'a> for CallVarScan<'_> {
 ///
 /// 只接结构形状或语料里真有的 typedef（裸名字会变 TS2304）；数组/多臂联合一律不接
 /// —— `A | null & Record<…>` 的优先级会把 `null` 吃掉（等于偷偷把可空抹平）。
+/// 顶层（括号/花括号外）是否存在 `|`：`{a: string|null}` 没有，`{a: string} | null` 有。
+///
+/// `widen_shape` 只需要拒绝"整体是联合"的形状；结构**字段内部**的 `|` 被花括号包住，
+/// 参与 `& Record<…>` 不会产生优先级错误。按字符扫 depth 判断，比 `contains(" | ")` 准。
+fn top_level_union(s: &str) -> bool {
+    let mut depth = 0usize;
+    for c in s.chars() {
+        match c {
+            '{' | '(' | '[' | '<' => depth += 1,
+            '}' | ')' | ']' | '>' => depth = depth.saturating_sub(1),
+            '|' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn widen_shape(ty: &str, typedefs: &std::collections::BTreeSet<String>) -> Option<String> {
     let (base, tail) = match ty.rsplit_once(" | ") {
         Some((b, t)) if t == "null" || t == "undefined" => (b, format!(" | {t}")),
         _ => (ty, String::new()),
     };
-    if base.contains(" | ") || base.ends_with(']') || base.starts_with("Array<") {
+    if top_level_union(base) || base.ends_with(']') || base.starts_with("Array<") {
         return None;
     }
     if base == "any" || base == "unknown" || base.contains("Record<string, any>") {
@@ -1426,11 +1443,31 @@ pub fn run(
         .cloned()
         .collect();
 
-    // 被调函数的返回形状（R55′）：`const m = getMap()` 要按它的 `@returns` 打开键位
-    let ret_types: BTreeMap<String, String> = raw_rets
-        .iter()
-        .map(|(n, t)| (n.clone(), sanitize(t, &typedef_names, &opaque).render()))
-        .collect();
+    // 被调函数的返回形状（R55′）：`const m = getMap()` 要按它的 `@returns` 打开键位。
+    // 名字取自函数声明本身（Ret 槽），不依赖 `@function` 标签——语料里大量函数只有
+    // `@returns` 没有 `@function`，靠标签取会整片漏掉（`getBanknameMap` 就是一例）。
+    let mut ret_types: BTreeMap<String, String> = BTreeMap::new();
+    for (rel, src) in &all {
+        let (fns, _) = slots::analyze_file(rel, src, &ctx);
+        for f in &fns {
+            if f.name.is_empty() {
+                continue;
+            }
+            for s in &f.slots {
+                if s.kind == SlotKind::Ret && s.source != crate::slots::Source::Any {
+                    ret_types
+                        .entry(f.name.clone())
+                        .or_insert_with(|| s.ty.render());
+                    break;
+                }
+            }
+        }
+    }
+    for (n, t) in raw_rets.iter() {
+        ret_types
+            .entry(n.clone())
+            .or_insert_with(|| sanitize(t, &typedef_names, &opaque).render());
+    }
 
     // `--fix`：语义无损的机械化修复（空值守卫 / Date 相减），改的是语料 JS 本身
     if fix {
