@@ -41,6 +41,69 @@
 
 **明令不做**：`+`/`!==`/`!=null`/`!x` 不回填；`.length`/`x[i]` 不证明容器；不做变体表/名字修饰；不引入开放 `Json`；局部不建类型要求；不做全字典 typedef 展开；不读配置里的类型。
 
+### 2.1 实现状态总账（2026-12-22 按代码核对）
+
+旧引擎（`xtranslate`，JS→Rust）的 ✅ **不等于**新引擎继承。`jsdoc2ts` 是从零写的 Rust + oxc 实现，本节逐条核对。
+
+| 标记 | 含义 |
+|---|---|
+| ✅ | 实现且语义符合 |
+| 🔶 | 半实现（缺的那半见"缺口"列） |
+| ❌ | 未实现 |
+| ⛔ | 评估后不启用 / 已被替代 |
+
+**一句话结构诊断**：新引擎 = 完整的**格运算**（`ty.rs`，621 行）+ 极薄的**证据采集**（`slots.rs`，只有一个表达式求值器 `Ctx::type_of`）+ 丰富的**发射规则**（`apply.rs`，1841 行）。缺的是中间一层：**槽图**。
+
+| 编号 | 规则 | 旧 | 新 | 代码证据 / 缺口 |
+|---|---|---|---|---|
+| R1 | 四类槽 + `Thrown` | ✅ | 🔶 | `SlotKind` 仅 `Param`/`Ret`（`slots.rs:17`）；无 `Field`/`Local`/`Thrown` 槽 |
+| R2 | 等式类（并查集） | ✅ | ❌ | 无并查集、无等式边；`type_of` 是单向求值 |
+| R3 | 路径槽 `root.seg[]` | ✅ | ❌ | `slots.rs` 全文仅一处 `MemberExpression`，是 `JSON.parse` 的 callee；`x.a.b` 不入图 |
+| R4 | 来源记录 | ✅ | 🔶 | `Source` 只有 jsdoc/inferred/any，不记 `await:`/`literal:*`/`for-of` |
+| R5 | 声明与证据分离 | ✅ | ❌ | `Slot` 只有单一 `ty`（`slots.rs:56`），无 `declared`/`evidence`；JSDoc 命中即 `Source::Jsdoc` 定案 |
+| R6 | 字面量定型 | ✅ | ✅ | `type_of` 各字面量分支（`slots.rs:106–114`）；单一 `Num`，符合 §3 |
+| R7 | 赋值 / 返回边 | ✅ | 🔶 | `return` 有 `ReturnCollector`；`x = e` 无赋值边（无 Field/Local 槽可落） |
+| R8 | 实参有向候选 | ✅ | ❌ | 无 `param_args` 候选登记 |
+| R9 | 调用结果单向注入 | ✅ | ❌ | 无 `flows` |
+| R10 | 结构信号 | ✅ | 🔶 | 表达式侧已实现：`- * / % ** << >> >>> \| ^ &` → `Num`（`slots.rs:199–209`）、比较 → `Bool`（`177–187`）；**缺操作数回填**（`x * 2` 不回填 `x`）与 `x === "s"/123` 的字面量信号 |
+| R11 | 可空信号 | ✅ | 🔶 | `??` 有（`join(Null)`，`159–162`）；`?.` / `== null` 只当 `Bool`，不标 `nullable` |
+| R12 | 对象字面量 → 字段（单向） | ✅ | ✅ | `ObjectExpression` 建 `Obj(fields)`（`127–142`） |
+| R13 | 迭代绑定 | ✅ | ❌ | 无 `ForOfStatement` |
+| R16 | join 格 | ✅ | ✅ | `ty::join`（`ty.rs:80–171`）：⊥ 吸收、可空不双包、`Bool ⊔ payload = payload \| false`（`101`）、具体侧压 `AnyObj`（`104–105`） |
+| R17 | struct 维 | ✅ | ✅ | 子集取富者 / 否则字段并（`130–151`）；不注册派生名（§3 已删） |
+| R18 | 同形归一 | ✅ | ❌ | 无 canonical 注册表；`Obj` 内联即名 |
+| R20 | schema 投影 | 🔶 | 🔶 | 根层全字段展开 ✅、SDL 自定义标量落 `any` ✅；嵌套选择集缺 |
+| R21 | host 反向推断 | 🔶 | ❌ | 只有 R50′ 发 `declare function`，无调用点用法反推 |
+| R22 | 全局变量定型 | ✅ | ❌ | 顶层 `const` / 导入常量不入图 |
+| R23 | 不读配置里的类型 | ✅ | ✅ | `config.rs` 只读定位与词汇（`transport_fns`/`dsl_ctors`/`opaque`） |
+| R24 | 动态边界 D7 | ✅ | ❌ | 无边界函数抑制 |
+| R25 | 声明是契约不是证据 | ✅ | ❌ | 见 R5。`{*}`/`{any}` 落 `Source::Jsdoc` 直接定案，从未进入推断 |
+| R27 | 点号式声明 | ✅ | ❌ | 无 Field 槽 |
+| R28 | `@typedef` 只做匹配 | ✅ | 🔶 | 全量展开成 `_types.d.ts`（3722 行别名），不是 "matched roots only" |
+| R29 | 判定类别 | ✅ | 🔶 | 16 类 `ProblemKind` 齐；`undetermined`/`value_conflicts` 未产 |
+| R30 | 局部免标注 | ✅ | ⛔ | 被 R30′ 取代（局部无槽） |
+| R30′ | 显式 `any` + 债务登记 | — | ✅ | `Source::Any` + `rules::debt_of`（`rules.rs:121–137`） |
+| R31 | 缺陷口径与互斥 | ✅ | 🔶 | `jsdoc_mismatch` 有（`error.rs`）；读者优先级未全实现 |
+| R32 | 错误模型 | ✅ | ⛔ | 由 R42′ 取代 |
+| R33 | 可选链供形状 | ✅ | ❌ | 无 `ChainExpression` |
+| R34 | 动态键的对象性 | ✅ | ❌ | 无 `ComputedMemberExpression` |
+| R35 | 同源可比 / 近似不指控 | ✅ | ❌ | 无 `data_source_groups`、无 `approx_ev` |
+| R36 | `Object.keys(x)` 证明对象性 | ✅ | ❌ | `type_of_call_call` 只认 transport / dsl 构造 / `JSON.parse`（`241–263`） |
+| R38 | 联合只允许 `T \| null` | ✅ | 🔶 | `classify_union` 只分类（R27′），非法联合不阻断 |
+| R39 | null 只作可空信号 | ✅ | 🔶 | `Ty::Null` 入 join；`null ⊔ void = void` 未见 |
+| R41 | 弱字符串唯一默认 | ✅ | ⛔ | 被 R30′ 取代 |
+| R42′ | 错误侧四件 | — | ✅ | `error.rs` 655 行：`ErrorSummary` + `@throws` 不相交 + 边界归一 |
+| R43 | `JSON.parse` / per-caller 根 | ✅ | 🔶 | ① `JSON.parse → AnyObj` ✅（`256`）；② per-caller 只做"跳过注入"（`apply.rs` 的 `json_parse`/`var_end` 判断），没有"按调用点查询文本反向注入" |
+| R44′–R52′、R55′–R57′、R60′ | 0.1.x 发射规则（15 条） | — | ✅ | 逐条见 `CHANGELOG.md` `[Unreleased]`，均有对应单测 |
+| R53′ / R54′ | — | — | ⛔ | 评估后不启用 |
+
+**统计**：原始 43 条里 ✅ 6 条、🔶 11 条、❌ 22 条、⛔ 4 条；发射侧 15 条全 ✅。
+
+**两个结论**：
+
+1. **短板不在类型格，也不在发射器，而在槽图。** `Slot` 只有 `ty` 一个字段、`SlotKind` 只有两值、属性访问不入图——R5/R25 的"契约不参与 join"在当前数据结构下**无法表达**。必须先扩 `Slot`（`declared: Option<Ty>` + `evidence: Vec<Ty>`）与 `SlotKind`（加 `Field`/`Local`），R3 路径槽才有落点。这是批 1 的前置。
+2. **279 处 `{*}`/`{any}` 变成 `any` 债务，不是推断不够聪明，而是这些标注从未进入推断**：`Source::Jsdoc` 一旦命中就直接定案。R25 实现（`{*}`/`{any}` → `declared = None`）后这些槽自动回到 ⊥ 并接受证据，真正填不上的才落 R30′。
+
 ## 3. 四条改造规则
 
 ### 3.1 R19′ 值或缺席：`payload | false`
