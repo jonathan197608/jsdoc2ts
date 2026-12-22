@@ -14,6 +14,7 @@ const USAGE: &str = "\
   apply     生成 out/ts/*.ts（--out 可指定目录）
   check     analyze 门禁 → apply → bun fmt → bun x tsc（类型验收）
             --fix：先做语义无损的机械化修复（空值守卫 / Date 相减），改的是语料 JS 本身
+            --file <相对路径>：只按该文件的 tsc 结果定性（如 --file js/sync），用于逐文件清零
   report    渲染 MISSING_ANNOTATION.md / PROBLEMS.md
   baseline  按当前报告写基线文件（--out 可指定路径）
 
@@ -29,6 +30,7 @@ struct Args {
     mode: Option<String>,
     out: Option<PathBuf>,
     fix: bool,
+    file: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -46,6 +48,7 @@ fn parse_args() -> Result<Args, String> {
     let mut mode = None;
     let mut out = None;
     let mut fix = false;
+    let mut file: Option<String> = None;
 
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -56,6 +59,10 @@ fn parse_args() -> Result<Args, String> {
             "--mode" => mode = it.next(),
             "--out" | "-o" => out = it.next().map(PathBuf::from),
             "--fix" => fix = true,
+            "--file" => file = it.next(),
+            other if other.starts_with("--file=") => {
+                file = Some(other["--file=".len()..].to_string())
+            }
             other if other.starts_with("--config=") => {
                 config = Some(PathBuf::from(&other["--config=".len()..]))
             }
@@ -81,6 +88,7 @@ fn parse_args() -> Result<Args, String> {
         mode,
         out,
         fix,
+        file,
     })
 }
 
@@ -275,7 +283,12 @@ fn cmd_orch(args: &Args) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let rep = match jsdoc2ts::orch::check(&args.config, args.out.as_deref(), args.fix) {
+    let rep = match jsdoc2ts::orch::check(
+        &args.config,
+        args.out.as_deref(),
+        args.fix,
+        args.file.as_deref(),
+    ) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");

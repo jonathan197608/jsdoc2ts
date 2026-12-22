@@ -43,18 +43,23 @@ impl OrchReport {
 }
 
 /// `check`：apply → `bun fmt` → `bun x tsc`（类型验收）。
+///
+/// `only` 给定时只按该文件的 tsc 结果定性（输出目录内相对路径，如 `js/sync`），
+/// 用于逐文件清零：单文件 0 错即视作这一步通过。
 pub fn check(
     config_path: &Path,
     out_override: Option<&Path>,
     fix: bool,
+    only: Option<&str>,
 ) -> Result<OrchReport, String> {
-    run(config_path, out_override, fix)
+    run(config_path, out_override, fix, only)
 }
 
 fn run(
     config_path: &Path,
     out_override: Option<&Path>,
     fix: bool,
+    only: Option<&str>,
 ) -> Result<OrchReport, String> {
     let (cfg, base) = Config::load(config_path).map_err(|e| e.to_string())?;
     // 子进程 cwd 就是 `base`，所以传给 bun 的路径必须绝对化，否则 `dev/out/ts` 会解成 `dev/dev/out/ts`
@@ -155,20 +160,52 @@ fn run(
         &base,
     );
     let errors = t.stdout.matches("error TS").count() + t.stderr.matches("error TS").count();
-    let tsc_ok = t.code == 0 && errors == 0;
-    let detail = if tsc_ok {
-        "exit=0 类型干净".to_string()
-    } else {
-        format!(
-            "exit={} errors={} | {}",
-            t.code,
-            errors,
-            first_ts_error(&t.stdout, &t.stderr)
-        )
+    // `--file`：只按目标文件的错误定性。全量 tsc 只跑 0.3s，不值得为单文件另起一次
+    // （单文件 tsc 会丢掉跨文件上下文，误报比全量还多）。
+    let (ok, detail) = match only {
+        Some(raw) => {
+            let needle = normalize_only(raw);
+            let lines: Vec<&str> = t
+                .stdout
+                .lines()
+                .chain(t.stderr.lines())
+                .filter(|l| l.contains("error TS") && l.contains(&needle))
+                .collect();
+            if lines.is_empty() {
+                (
+                    true,
+                    format!("{} 0 errors（全量 {errors}）", needle.trim_start_matches('/')),
+                )
+            } else {
+                (
+                    false,
+                    format!(
+                        "{} errors={} | {}",
+                        needle.trim_start_matches('/'),
+                        lines.len(),
+                        lines[0].trim()
+                    ),
+                )
+            }
+        }
+        None => {
+            let tsc_ok = t.code == 0 && errors == 0;
+            let detail = if tsc_ok {
+                "exit=0 类型干净".to_string()
+            } else {
+                format!(
+                    "exit={} errors={} | {}",
+                    t.code,
+                    errors,
+                    first_ts_error(&t.stdout, &t.stderr)
+                )
+            };
+            (tsc_ok, detail)
+        }
     };
     steps.push(Step {
         name: "tsc",
-        ok: tsc_ok,
+        ok,
         detail,
     });
 
@@ -275,4 +312,19 @@ fn first_ts_error(stdout: &str, stderr: &str) -> String {
         .find(|l| l.contains("error TS"))
         .unwrap_or("")
         .to_string()
+}
+
+/// `--file` 的输入归一化成 tsc 输出里可匹配的片段（`out/ts/js/sync.ts` → `/js/sync.ts`）。
+fn normalize_only(raw: &str) -> String {
+    let mut s = raw.replace('\\', "/");
+    for pfx in ["out/ts/", "./out/ts/"] {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            s = rest.to_string();
+            break;
+        }
+    }
+    if !s.ends_with(".ts") {
+        s.push_str(".ts");
+    }
+    format!("/{}", s.trim_start_matches('/'))
 }
