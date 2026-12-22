@@ -126,6 +126,22 @@ pub fn render(
             }
             let ty_ty = sanitize(&s.ty, typedefs, opaque);
             let mut ty = ty_ty.render();
+            // R34：形参在本函数体内被 `x[expr]` 动态索引过 → 打开键位。
+            // 断言只加在**声明**上（纯类型信息，不动逻辑），原形状一字不改地保留在交叉里。
+            if s.kind == SlotKind::Param
+                && s.widen_keys
+                && ty != "any"
+                && ty != "unknown"
+                && !ty.contains("Record<string, any>")
+                && !ty.contains('&')
+            {
+                let base = if ty.contains(" | ") {
+                    format!("({ty})")
+                } else {
+                    ty.clone()
+                };
+                ty = format!("({base} & Record<string, any>)");
+            }
             if s.kind == SlotKind::Ret && transport.contains(&f.name) {
                 // 传输边界不做类型：`graphql()` 的返回形状由 L4 在每个调用点投影，
                 // 这里写 `Record<string, any>` 会挡住投影出来的形状（TS2741）

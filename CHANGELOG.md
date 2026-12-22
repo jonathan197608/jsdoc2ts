@@ -7,6 +7,12 @@
 
 ### Added
 
+- R34（slots/apply）：形参在**本函数体**内被 `x[expr]` 动态索引时，声明处打开键位
+  `T & Record<string, any>`（原形状一字不改）。语料里 `for (const k in order) order[k]`
+  是常见写法，`@param {Order}` 却是固定形状，两者冲突就报 TS7053；`Order` 是语料级
+  typedef，加索引签名会污染所有使用者，改在这里最窄。证据只来自本函数体（不外推、
+  不跨函数），因此是"声明侧纯类型信息"，不动逻辑。TS7053 41 → 24，全量 637 → 627。
+
 - R60′（jsdoc/apply）：支持 `@template T` / `@template T, U` / `@template {Object} T`，
   发成 `function f<T>(obj: T): T`。之前没有泛型通道，`@returns {T}` 只能写成 `any`，
   于是"同形状进同形状出"的工具函数（`TemplateFunc.stringify`、`removeEmpty`）成为下游 any 的根。

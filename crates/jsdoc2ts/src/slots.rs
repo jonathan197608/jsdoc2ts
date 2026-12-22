@@ -57,6 +57,9 @@ pub struct Slot {
     pub source: Source,
     /// JSDoc 写了 `[x]`（可省略形参）：发成 `x?: T` 而不是 `x: T`
     pub optional: bool,
+    /// 该槽在本函数体里被 `x[expr]` 动态索引过（R34）：渲染时打开键位
+    /// `T & Record<string, any>`。只用于形参；证据只来自本函数体，不外推。
+    pub widen_keys: bool,
     /// JSDoc 声明了但名字解析不了（Named 且无 @typedef）
     pub unresolved_name: bool,
     /// JSDoc 声明的是 `[types] opaque` 里的业务类型：原名留档，类型按 AnyObj 处理
@@ -354,6 +357,26 @@ impl<'a> Visit<'a> for CallArityScan {
     }
 }
 
+/// 本函数体里被 `x[expr]` 动态索引的标识符（R34）。
+///
+/// 只收集 `Identifier[expr]`：这正是"把形参当 map 用"的证据。
+/// 语料里 `for (const k in order) order[k]` 是常见写法，而 `@param {Order}` 是固定形状，
+/// 两者冲突就报 TS7053；打开键位（`Order & Record<string, any>`）是唯一不丢原形状的解。
+struct LocalIndexScan<'a> {
+    out: &'a mut BTreeSet<String>,
+}
+
+impl<'a> Visit<'a> for LocalIndexScan<'_> {
+    fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
+        if it.is_computed() {
+            if let Expression::Identifier(id) = it.object() {
+                self.out.insert(id.name.as_str().to_string());
+            }
+        }
+        walk::walk_member_expression(self, it);
+    }
+}
+
 struct FnCollector<'c, 'a> {
     src: &'a str,
     docs: &'c [JsDoc],
@@ -378,6 +401,12 @@ impl<'c, 'a> FnCollector<'c, 'a> {
         let doc = jsdoc::nearest_before(self.docs, self.src, span.start).map(|i| &self.docs[i]);
 
         let mut slots = Vec::new();
+
+        // R34：本函数体内被 `x[expr]` 动态索引的形参 → 渲染时打开键位
+        let mut indexed: BTreeSet<String> = BTreeSet::new();
+        if let Some(b) = block {
+            LocalIndexScan { out: &mut indexed }.visit_function_body(b);
+        }
 
         if let Some(ps) = params {
             for (idx, p) in ps.items.iter().enumerate() {
@@ -428,12 +457,14 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                 };
                 slots.push(Slot {
                     kind: SlotKind::Param,
-                    name: pname,
+                    name: pname.clone(),
                     ty,
                     source,
                     optional: docp.map(|d| d.optional).unwrap_or(false)
                         // 观测到少传：调用点最少只给 k 个实参，则第 k 个起的形参可省略
                         || self.arity.get(&name).is_some_and(|&k| idx >= k),
+                    // 本函数体里被 `x[expr]` 动态索引：形参渲染时还要打开键位（R34）
+                    widen_keys: indexed.contains(&pname),
                     unresolved_name: unresolved,
                     opaque_name: None,
                     malformed_type: None,
@@ -448,6 +479,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     ty: Ty::Array(Box::new(Ty::Unknown)),
                     source: Source::Any,
                     optional: false,
+                    widen_keys: false,
                     unresolved_name: false,
                     opaque_name: None,
                     malformed_type: None,
@@ -531,6 +563,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
             ty: ret_ty,
             source: ret_src,
             optional: false,
+            widen_keys: false,
             unresolved_name: ret_unresolved,
             opaque_name: None,
             malformed_type: None,
