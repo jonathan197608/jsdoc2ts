@@ -1,6 +1,6 @@
 # jsdoc2ts 实施方案 v10.1
 
-> **命令名已变更（2026-12-22）**：`apply` → `fix`、`check` → `transpile`、`--fix` → `--write-back`。
+> **命令名已变更（2026-12-22）**：`apply` / `check` / `fix` 统一为 `transpile`（`fix` 不再作为独立子命令，机械修复是流水线里的一步）、`--fix` → `--write-back`。
 > 本文是历史设计与实测记录，正文里的旧命令名不再改写，按上表对照即可。
 
 > 规则书：`TYPING_DISCIPLINE.md` v2.4（已定稿）。本文只给结论。

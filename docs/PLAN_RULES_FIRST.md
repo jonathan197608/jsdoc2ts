@@ -135,11 +135,11 @@
 
 原计划的批 1 是槽图改造（R1/R3/R5），实际执行时先落了四个高杠杆修复（`optional`、`UsedScan` 下钻、arity、`ret_types`），随后补上本条：
 
-**决定**：TS18047（246 条）不在语料里逐点补判空，改由 `fix` 在投影阶段恒做 `null-guard` / `date-arith`，**语料 JS 一字不动**。依据是那个可空调用的实现里确实存在 `return null` 分支，且 31 个调用点已经在判空（反证 null 是预期契约，不能改实现），剩下 213 个未判空的点由守卫补齐——守卫是运行时等价的插入，null 原本走到解引用就会抛。
+**决定**：TS18047（246 条）不在语料里逐点补判空，改由 `transpile` 在投影阶段恒做 `null-guard` / `date-arith`，**语料 JS 一字不动**。依据是那个可空调用的实现里确实存在 `return null` 分支，且 31 个调用点已经在判空（反证 null 是预期契约，不能改实现），剩下 213 个未判空的点由守卫补齐——守卫是运行时等价的插入，null 原本走到解引用就会抛。
 
 **结果**：全量 tsc **637 → 380**（−257），lib **52 → 34**；TS18047 246 → 56、TS2362 29 → 5。语料 `git status` 为空。63 个文件、63 条守卫 + 50 个 Date 操作数。
 
-**产物与追踪**：`fix` 子命令的报告新增 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--write-back` 语义为"同时写回语料"，默认关闭。
+**产物与追踪**：`transpile` 的报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--write-back` 语义为"同时写回语料"，默认关闭。机械修复是流水线的一步，不单独暴露子命令。
 
 ## 5. 阶段 D：重跑语料，出真实缺口
 

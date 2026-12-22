@@ -1436,7 +1436,7 @@ fn render_tsconfig() -> String {
     .to_string()
 }
 
-/// `fix` 子命令的实现：读配置 → 逐文件改写 → 写 `out/ts` + 三个生成物。
+/// 转译步骤的实现（`transpile` 流水线里的 fix 步）：读配置 → 逐文件改写 → 写 `out/ts` + 三个生成物。
 ///
 /// `write_back` 为真时，投影侧的机械修复额外写回语料 JS；默认只落在 `out/ts`。
 pub fn run(

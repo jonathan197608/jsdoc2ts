@@ -2,7 +2,6 @@
 #
 # 用法：
 #   cargo jsdoc2ts analyze   --config examples/jsdoc2ts.toml
-#   cargo jsdoc2ts fix       --config examples/jsdoc2ts.toml
 #   cargo jsdoc2ts transpile --config examples/jsdoc2ts.toml
 
 [tool]

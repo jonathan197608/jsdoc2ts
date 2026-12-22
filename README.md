@@ -31,21 +31,19 @@ cargo jsdoc2ts analyze --config my.jsdoc2ts.toml --json out\report.json --md out
 # 只出债务账本
 cargo jsdoc2ts report --config my.jsdoc2ts.toml --md out\MISSING_ANNOTATION.md
 
-# 落盘 TS（内联注解 + import 归一 + 删已内联的 JSDoc + 生成 _host/_types.d.ts/tsconfig）
-# 同时在投影侧做语义无损的机械修复（null 守卫 / Date 相减），语料 JS 不动
-cargo jsdoc2ts fix --config my.jsdoc2ts.toml
-
 # 债务基线：写一份（放语料仓），之后 `[gate] baseline` 指向它，只许降
 cargo jsdoc2ts baseline --config my.jsdoc2ts.toml --out baseline.json
 
-# 全流程：analyze 门禁 → fix → bun fmt → bun x tsc（类型验收）
+# 全流程：analyze 门禁 → 落盘 TS（内联注解 + import 归一 + 删已内联的 JSDoc +
+# 生成 _host/_types.d.ts/tsconfig）+ 投影侧语义无损的机械修复（null 守卫 / Date 相减）→
+# bun fmt → bun x tsc（类型验收）。语料 JS 不动。
 cargo jsdoc2ts transpile --config my.jsdoc2ts.toml
 
 # 逐文件清零：只按该文件的 tsc 结果定性
 cargo jsdoc2ts transpile --config my.jsdoc2ts.toml --file js/sync
 
 # --write-back：把投影侧的机械修复也写回语料 JS（默认只落在 out/ts）
-cargo jsdoc2ts fix --config my.jsdoc2ts.toml --write-back
+cargo jsdoc2ts transpile --config my.jsdoc2ts.toml --write-back
 ```
 
 实测（语料重新同步后 431 文件；下列为历史快照，当时还存在 `build` 子命令，现已移除）：

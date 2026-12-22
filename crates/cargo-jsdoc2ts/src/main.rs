@@ -11,9 +11,9 @@ const USAGE: &str = "\
 
 子命令:
   analyze    解析全语料 + 三条冻结检查，输出 Report
-  fix        转译出 out/ts/*.ts，并在投影侧做语义无损的机械修复（--out 可指定目录）
-             --write-back：把这些修复也写回语料 JS（默认只落在 out/ts）
-  transpile  analyze 门禁 → fix → bun fmt → bun x tsc（类型验收）
+  transpile  analyze 门禁 → 转译 + 投影侧机械修复 → bun fmt → bun x tsc（类型验收）
+             --out 指定产物目录（默认 out/ts）
+             --write-back：把机械修复也写回语料 JS（默认只落在产物里）
              --file <相对路径>：只按该文件的 tsc 结果定性（如 --file js/sync），用于逐文件清零
   report     渲染 MISSING_ANNOTATION.md / PROBLEMS.md
   baseline   按当前报告写基线文件（--out 可指定路径）
@@ -121,20 +121,14 @@ fn main() -> ExitCode {
     match args.cmd.as_str() {
         "analyze" => cmd_analyze(&args),
         "report" => cmd_report(&args),
-        "fix" => cmd_fix(&args),
         "transpile" => cmd_transpile(&args),
         "build" => {
             eprintln!("error: 本工具只负责转 TS；可执行二进制（含 --aot）由入口项目生成");
             ExitCode::from(2)
         }
-        "apply" | "check" => {
-            let new = if args.cmd == "apply" {
-                "fix"
-            } else {
-                "transpile"
-            };
+        "apply" | "check" | "fix" => {
             eprintln!(
-                "error: 子命令 `{}` 已更名为 `{new}`（`--fix` 改为 `--write-back`）\n",
+                "error: 子命令 `{}` 已统一为 `transpile`（流水线内含投影侧机械修复；`--fix` 改为 `--write-back`）\n",
                 args.cmd
             );
             print!("{USAGE}");
@@ -254,25 +248,7 @@ fn cmd_analyze(args: &Args) -> ExitCode {
     }
 }
 
-/// `fix`：把 JSDoc + JS 内联改写成 TS，并在投影侧做语义无损的机械修复。
-fn cmd_fix(args: &Args) -> ExitCode {
-    let out = args.out.clone();
-    match jsdoc2ts::apply::run(&args.config, out.as_deref(), args.write_back) {
-        Ok(rep) => {
-            println!("{}", rep.line());
-            for e in rep.errors.iter().take(10) {
-                println!("  error: {e}");
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::from(2)
-        }
-    }
-}
-
-/// `transpile`：analyze 门禁 → fix → `bun fmt` → `bun x tsc`。
+/// `transpile`：analyze 门禁 → 转译 + 投影侧机械修复 → `bun fmt` → `bun x tsc`。
 fn cmd_transpile(args: &Args) -> ExitCode {
     // 门禁先行：冻结检查 / 错误侧阻断命中就不进 apply，避免拿废产物去编译
     let report = match jsdoc2ts::analyze(&args.config) {

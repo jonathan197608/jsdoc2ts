@@ -39,24 +39,21 @@ cargo jsdoc2ts analyze --config my.jsdoc2ts.toml \
 # debt ledger only
 cargo jsdoc2ts report --config my.jsdoc2ts.toml --md out/MISSING_ANNOTATION.md
 
-# emit TypeScript (inline annotations + import normalization + strip inlined JSDoc
-# + generate _host.ts / _types.d.ts / tsconfig.json) and apply semantics-preserving
-# mechanical fixes on the projection side (null guards / Date arithmetic); the JS
-# corpus itself is never modified
-cargo jsdoc2ts fix --config my.jsdoc2ts.toml
-
 # debt baseline: write one (it belongs to the corpus repo), then point [gate] baseline at it;
 # every key may only go down (format: docs/BASELINE.md)
 cargo jsdoc2ts baseline --config my.jsdoc2ts.toml --out baseline.json
 
-# full pipeline: analyze gate -> fix -> bun fmt -> bun x tsc (type acceptance)
+# full pipeline: analyze gate -> emit TypeScript (inline annotations + import normalization
+# + strip inlined JSDoc + generate _host/_types.d.ts/tsconfig) with semantics-preserving
+# mechanical fixes on the projection side (null guards / Date arithmetic) -> bun fmt ->
+# bun x tsc (type acceptance). The JS corpus itself is never modified.
 cargo jsdoc2ts transpile --config my.jsdoc2ts.toml
 
 # per-file acceptance: judge only by this file's tsc result
 cargo jsdoc2ts transpile --config my.jsdoc2ts.toml --file js/sync
 
 # --write-back: also write those mechanical fixes back into the JS corpus
-cargo jsdoc2ts fix --config my.jsdoc2ts.toml --write-back
+cargo jsdoc2ts transpile --config my.jsdoc2ts.toml --write-back
 ```
 
 Measured on the re-synced 431-file corpus (historical snapshot: the `build`

@@ -7,14 +7,15 @@
 
 ### Changed（破坏性）
 
-- 子命令按语义更名：`apply` → **`fix`**（转译并修复），`check` → **`transpile`**（完整转译流水线：
-  analyze 门禁 → fix → `bun fmt` → `bun x tsc`）。旧的 `--fix` 开关随之改为 **`--write-back`**
+- 子命令收敛为四个：`analyze` / `transpile` / `report` / `baseline`。原 `apply`、`check`、`fix`
+  全部并入 **`transpile`**（完整转译流水线：analyze 门禁 → 转译 + 投影侧机械修复 → `bun fmt` →
+  `bun x tsc`），单独"只转译不验收"不再作为命令暴露。旧的 `--fix` 开关改为 **`--write-back`**
   （把投影侧的机械修复也写回语料 JS），默认关闭。旧名不再接受，调用时直接报错并提示新名。
 
 ### Added
 
-- 投影侧机械修复（`fix`）：`fix`/`transpile` **恒**在投影阶段做 `null-guard` 与 `date-arith`，
-  改写只写进 `out/ts`，**语料 JS 一字不动**。`--write-back` 时额外写回语料。
+- 投影侧机械修复：`transpile` **恒**在投影阶段做 `null-guard` 与 `date-arith`，
+  改写只写进产物目录，**语料 JS 一字不动**。`--write-back` 时额外写回语料。
   `null-guard`：可空调用结果（按 Ret 槽判定）在同一函数作用域内从不判空却直接被 `x.y`/`x[k]`/`x()`
   解引用时，在绑定语句后插 `if (x == null) throw`——null 走到解引用本来必抛 `TypeError`，改动只涉及
   抛错点与消息。两种绑定形态都收：`const x = await f()`，以及 `let x; try { x = await f() } catch {}`
@@ -24,7 +25,7 @@
   语料实测 63 文件、63 条守卫 + 50 个操作数，`tsc --strict` **637 → 380**（TS18047 246→56、
   TS2362 29→5），lib 52 → 34。
 - 修复清单 `out/FIXES.md`（与 `ts/` 同级，不进公仓）：逐条记 `文件 L行 变量 <- 被调者 → 动作`，
-  便于对照语料行号审阅；`apply` 报告同时给出 `proj_fix={files, null_guard, date_arith}`。
+  便于对照语料行号审阅；`transpile` 报告同时给出 `proj_fix={files, null_guard, date_arith}`。
 
 - R34（slots/apply）：形参在**本函数体**内被 `x[expr]` 动态索引时，声明处打开键位
   `T & Record<string, any>`（原形状一字不改）。语料里 `for (const k in order) order[k]`
