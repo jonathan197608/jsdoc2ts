@@ -153,6 +153,14 @@
 3. **R3 路径槽**：新增 `Scope`（形参类型 + `const` 绑定的单向名字环境）与 `@typedef` 字段表，`o.f` / `o?.f` / `arr[i]` 能落到字段与元素类型；`ChainExpression` 单独解包（`?.` 信息在内部节点上）。
 4. **早退空形状**：`return [{}, {}]` 与全形状 return 并存时，`Array<Obj>` → `Array<Partial<Obj>>`。此前只认顶层 `return {}`，`routes/178` 一类 18 条 TS2741 由此消掉。
 
+**R31 的 7 条 `jsdoc_mismatch` 已逐条核对，无一是注释笔误**，全部是"代码的值域与声明的口径不一致"，改注释消不掉：
+
+- 5 条是哨兵写法 `return x || false` 与声明 `T|null` 的冲突（`queryPhoneSerialNumber`×2、`orderEQ`、`orderEQCodeOnly`、`campOn`、`removePhoneReal` 的 `Promise<void>`）。按 R19′，`x || false` 的真实类型是 `payload | false`；而 R38 只允许 `T|null`，声明侧无法写成三臂联合。要么语料把 `|| false` 换成 `?? null`（**逻辑不等价**：`||` 会把 `0`/`""` 折叠成 false，属逻辑改动，需批准），要么保留记账。
+- 1 条 `readRemindConfig`：声明 `any[]`，但函数有 `return parsed`（`JSON.parse` 静态返回 `AnyObj`，R43）与 `return parsed?.data?.query || ...` 两条分支，值域确实含对象。属 R43 投影口径与声明的差异，归批 4 的 schema 投影（`entity_eq` 的返回形状）。
+- 1 条 `removePhoneReal` 同上（`resp?.upsert_order_events || false`）。
+
+结论：这 7 条**不改语料**，作为"代码语义待统一"的账留着；批 2 之后若仍剩，再单独提语料侧方案。
+
 **TS2345（86）已归因**：绝大多数是"可选字段直接当必填实参"（`includes(x)`、`parseInt(x)`），运行时不抛，属真实契约不匹配。按 R31「声明覆盖证据 → 按声明」，它不构成放宽被调契约的理由：处置分两半——工具侧把证据判准（R39/R11，本轮已做），声明侧按 `jsdoc_mismatch` 补可空（纯 JSDoc 修改）。
 
 **产物与追踪**：`transpile` 的报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--write-back` 语义为"同时写回语料"，默认关闭。机械修复是流水线的一步，不单独暴露子命令。
