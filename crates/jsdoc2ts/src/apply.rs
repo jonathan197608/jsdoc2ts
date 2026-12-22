@@ -37,6 +37,8 @@ pub struct ApplyReport {
     pub missing_types: Vec<String>,
     /// L4 投影给调用点变量写上的载荷形状
     pub projected: usize,
+    /// 自动补了 `import "./_host"` 的文件数
+    pub host_imports: usize,
     /// `--fix` 改写的文件数 / 插入的守卫数 / Date 相移数
     pub fix_files: usize,
     pub fixed_null_guard: usize,
@@ -55,7 +57,7 @@ impl ApplyReport {
             String::new()
         };
         format!(
-            "apply: files={} annotations={} imports={} jsdoc_removed={} typedef_docs_kept={} entry={} projected={} missing_types={} errors={}{fix}",
+            "apply: files={} annotations={} imports={} jsdoc_removed={} typedef_docs_kept={} entry={} projected={} host_imports={} missing_types={} errors={}{fix}",
             self.files,
             self.annotations,
             self.imports,
@@ -63,6 +65,7 @@ impl ApplyReport {
             self.kept_typedef_docs,
             self.entry_files,
             self.projected,
+            self.host_imports,
             self.missing_types.len(),
             self.errors.len()
         )
@@ -825,8 +828,184 @@ fn scan_host_stubs(src: &str) -> Vec<(String, String)> {
     out
 }
 
-/// 生成 `_host.ts`：运行时注入的宿主层（`debug`/`uuid` 等）。类型用 `declare global`。
-fn render_host(cfg: &Apply) -> String {
+/// JSDoc 契约类型 → TS 类型（只服务宿主声明，认不出的落 any）。
+fn jsdoc_to_ts(raw: &str) -> String {
+    let t = raw
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .trim()
+        .trim_start_matches('?')
+        .trim();
+    if t.is_empty() || t == "*" || t == "?" {
+        return "any".into();
+    }
+    if let Some(inner) = t.strip_prefix("Promise<").and_then(|v| v.strip_suffix('>')) {
+        let inner = inner.trim();
+        if inner.is_empty() {
+            return "Promise<any>".into();
+        }
+        return format!("Promise<{}>", jsdoc_to_ts(inner));
+    }
+    match t {
+        "string" => "string".into(),
+        "number" | "int" | "integer" | "float" | "double" | "long" => "number".into(),
+        "boolean" | "bool" => "boolean".into(),
+        "void" | "undefined" | "null" => "void".into(),
+        _ => "any".into(),
+    }
+}
+
+struct HostFn {
+    name: String,
+    params: Vec<(String, String)>,
+    ret: String,
+}
+
+/// 解析宿主声明文件：`@function NAME` 起头，`@param {T} n` / `@return {T}` 收口。
+fn parse_host_decl(path: &Path) -> Vec<HostFn> {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<HostFn> = Vec::new();
+    for line in src.lines() {
+        let l = line
+            .trim()
+            .trim_start_matches("/**")
+            .trim_start_matches('*')
+            .trim()
+            .trim_end_matches("*/")
+            .trim();
+        if let Some(rest) = l.strip_prefix("@function") {
+            let name = rest.trim().to_string();
+            if !name.is_empty() {
+                out.push(HostFn {
+                    name,
+                    params: Vec::new(),
+                    ret: "any".into(),
+                });
+            }
+        } else if let Some(rest) = l.strip_prefix("@param") {
+            let rest = rest.trim();
+            let Some(close) = rest.find('}') else { continue };
+            let ty = jsdoc_to_ts(&rest[..close]);
+            let nm = rest[close + 1..]
+                .trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']');
+            let nm = nm.split('=').next().unwrap_or(nm).trim().to_string();
+            if let Some(f) = out.last_mut() {
+                if !nm.is_empty() {
+                    f.params.push((nm, ty));
+                }
+            }
+        } else if let Some(rest) = l.strip_prefix("@return") {
+            let rest = rest.trim_start_matches('s').trim();
+            if let Some(close) = rest.find('}') {
+                let ty = jsdoc_to_ts(&rest[..close]);
+                if let Some(f) = out.last_mut() {
+                    f.ret = ty;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 宿主全局的函数名全集：声明文件里的 `@function` + 手工补充的 `host_globals`。
+fn host_names(cfg: &Apply, root: &Path) -> std::collections::BTreeSet<String> {
+    let mut s: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if let Some(rel) = &cfg.host_decl {
+        for f in parse_host_decl(&root.join(rel)) {
+            s.insert(f.name);
+        }
+    }
+    for g in &cfg.host_globals {
+        s.insert(g.clone());
+    }
+    s
+}
+
+/// 顶部 import 区里被导入的本地名（用于排除"其实是 import 来的同名函数"）。
+/// 只扫顶部连续 import 区：语料里 GraphQL 查询串里满地是 `import{ code rule_name }`，
+/// 一旦往后扫就会把函数体吞进来。
+fn imported_names(src: &str) -> std::collections::BTreeSet<String> {
+    let mut s: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut in_import = false;
+    for line in src.lines() {
+        let t = line.trim();
+        if !in_import {
+            if t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
+                continue;
+            }
+            let is_import = t.starts_with("import ") || t.starts_with("import{") || t == "import";
+            if !is_import {
+                break;
+            }
+            in_import = true;
+        }
+        for w in t.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+            if !w.is_empty() && w != "import" && w != "from" && w != "as" && w != "type" {
+                s.insert(w.to_string());
+            }
+        }
+        if t.contains(';') || (t.contains("from") && (t.contains('"') || t.contains('\''))) {
+            in_import = false;
+        }
+    }
+    s
+}
+
+/// 这个文件是否真的在调宿主全局：未 import、未本地声明、且出现裸调用 `name(`。
+fn uses_host(src: &str, host: &std::collections::BTreeSet<String>) -> bool {
+    let imported = imported_names(src);
+    for n in host {
+        if imported.contains(n) {
+            continue;
+        }
+        if src.contains(&format!("function {n}"))
+            || src.contains(&format!("const {n} "))
+            || src.contains(&format!("let {n} "))
+            || src.contains(&format!("var {n} "))
+        {
+            continue;
+        }
+        for pat in [format!("{n}("), format!("{n} (")] {
+            let mut from = 0usize;
+            while let Some(p) = src[from..].find(&pat) {
+                let at = from + p;
+                let prev = src.as_bytes().get(at.wrapping_sub(1)).copied().unwrap_or(b' ');
+                if !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'$' || prev == b'.') {
+                    return true;
+                }
+                from = at + 1;
+            }
+        }
+    }
+    false
+}
+
+/// 生成 `_host.ts`：宿主层的唯一落点。签名优先取 `apply.host_decl` 指向的声明文件，
+/// `apply.host_globals` 里没有的再按内置签名兜底。
+fn render_host(cfg: &Apply, root: &Path) -> String {
+    let mut fns: Vec<HostFn> = match &cfg.host_decl {
+        Some(rel) => parse_host_decl(&root.join(rel)),
+        None => Vec::new(),
+    };
+    for g in &cfg.host_globals {
+        if !fns.iter().any(|f| &f.name == g) {
+            let ret = match g.as_str() {
+                "uuid" | "code" => "string",
+                "isPreview" => "boolean",
+                _ => "any",
+            };
+            fns.push(HostFn {
+                name: g.clone(),
+                params: Vec::new(),
+                ret: ret.to_string(),
+            });
+        }
+    }
     let mut s = String::new();
     s.push_str(
         "// 由 jsdoc2ts 生成，勿手改。\n\
@@ -834,23 +1013,23 @@ fn render_host(cfg: &Apply) -> String {
          // 子进程/`--aot` 入口只要在最早处 `import \"./_host\"`，全局就已挂好。\n\n",
     );
     s.push_str("declare global {\n");
-    for g in &cfg.host_globals {
-        let ty = match g.as_str() {
-            "debug" => "(...args: any[]) => void",
-            "uuid" => "() => string",
-            "code" => "() => string",
-            "isPreview" => "() => boolean",
-            "eval" => "(src: string) => any",
-            _ => "(...args: any[]) => any",
+    for f in &fns {
+        let ps: Vec<String> = f.params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
+        // 尾部收 `..._rest: any[]`：宿主函数的调用点形态不受本工具控制，参数个数不做硬约束。
+        let sig = if ps.is_empty() {
+            "..._args: any[]".to_string()
+        } else {
+            format!("{}, ..._rest: any[]", ps.join(", "))
         };
-        let _ = writeln!(s, "  var {g}: {ty};");
+        let _ = writeln!(s, "  var {}: ({}) => {};", f.name, sig, f.ret);
     }
     s.push_str("}\n\nexport {};\n\n");
     s.push_str("const g = globalThis as any;\n");
-    for g in &cfg.host_globals {
+    for f in &fns {
         let _ = writeln!(
             s,
-            "g.{g} ??= (...args: any[]) => {{ throw new Error(\"{g} 未由宿主注入\"); }};"
+            "g.{} ??= (..._args: any[]) => {{ throw new Error(\"{} 未由宿主注入\"); }};",
+            f.name, f.name
         );
     }
     s
@@ -907,41 +1086,6 @@ fn exported_names(src: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// 生成 `_entry.ts`：入口注册表，key = 文件名 stem。
-fn render_entry(entries: &[(String, String)], exported: &BTreeMap<String, Vec<String>>) -> String {
-    let mut s = String::from("// 由 jsdoc2ts 生成，勿手改。\nimport \"./_host\";\n");
-    let mut map: Vec<(String, String)> = Vec::new();
-    for (i, (path, _kind)) in entries.iter().enumerate() {
-        // 入口导出的名字不统一：`main` 优先，其次 `route`，再退到第一个导出；
-        // 一个导出都没有的文件（纯声明/副作用脚本）不进注册表。
-        let pick = match exported.get(path).and_then(|v| {
-            if v.iter().any(|n| n == "main") {
-                Some("main")
-            } else if v.iter().any(|n| n == "route") {
-                Some("route")
-            } else {
-                v.first().map(|s| s.as_str())
-            }
-        }) {
-            Some(p) => p,
-            None => continue,
-        };
-        let stem = Path::new(path)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.clone());
-        let rel = path.rsplit_once('.').map(|(a, _)| a).unwrap_or(path);
-        let _ = writeln!(s, "import * as m{i} from \"./{rel}\";");
-        map.push((stem, format!("m{i}.{pick}")));
-    }
-    s.push_str("\nexport const ROUTES: Record<string, (...args: any[]) => any> = {\n");
-    for (stem, var) in &map {
-        let _ = writeln!(s, "  \"{stem}\": {var},");
-    }
-    s.push_str("};\n");
-    s
 }
 
 /// 把不能作为 TS 类型名的 `Named` 洗成 `Record<string, any>`，并让 `opaque` 类型也落到 AnyObj。
@@ -1267,6 +1411,7 @@ pub fn run(
     };
 
     // 第二遍：改写并落盘
+    let host_names = host_names(&cfg.apply, &root);
     let mut referenced: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut stubs: BTreeMap<String, String> = BTreeMap::new();
     for (rel, src) in &all {
@@ -1279,6 +1424,10 @@ pub fn run(
             .any(|r| rel.starts_with(&format!("{r}/")) || rel == r)
         {
             for (n, decl) in scan_host_stubs(src) {
+                // `_host.ts` 已经为这些名字发过 `declare global`，再落一份就是 TS2300
+                if host_names.contains(&n) {
+                    continue;
+                }
                 stubs.entry(n).or_insert(decl);
             }
         }
@@ -1296,7 +1445,7 @@ pub fn run(
             }
             referenced.extend(local);
         }
-        let (text, ann, imp, docs, kept, proj_n) = render(
+        let (mut text, ann, imp, docs, kept, proj_n) = render(
             rel,
             src,
             &fns,
@@ -1321,6 +1470,11 @@ pub fn run(
         let dst = out.join(rel_ts.replace('/', std::path::MAIN_SEPARATOR_STR));
         if let Some(p) = dst.parent() {
             std::fs::create_dir_all(p)?;
+        }
+        // 调了宿主全局的文件，必须自己把 `_host` 挂上（类型靠 declare global，运行期靠这条 import）
+        if uses_host(src, &host_names) && !text.contains("_host\"") {
+            text.insert_str(0, &format!("import \"{}\";\n", relative_spec(rel, "_host")));
+            rep.host_imports += 1;
         }
         std::fs::write(&dst, text)?;
     }
@@ -1375,20 +1529,23 @@ pub fn run(
         out.join("_types.d.ts"),
         render_types_dts(&typedefs, &missing),
     )?;
-    std::fs::write(out.join("_host.ts"), render_host(&cfg.apply))?;
-    // 入口目录 → 实际文件（`[[entry]] path = "routes"` 是目录）
-    let entry_files: Vec<(String, String)> = files
+    std::fs::write(out.join("_host.ts"), render_host(&cfg.apply, &root))?;
+    // 入口注册表（`_entry.ts` / ROUTES）由入口项目负责生成，本工具只负责转 TS。
+    std::fs::write(out.join("tsconfig.json"), render_tsconfig())?;
+    rep.entry_files = files
         .iter()
         .filter(|f| {
             entries
                 .iter()
                 .any(|(p, _)| f.rel.starts_with(&format!("{p}/")) || f.rel == *p)
         })
-        .map(|f| (f.rel.clone(), String::new()))
-        .collect();
-    std::fs::write(out.join("_entry.ts"), render_entry(&entry_files, &exported))?;
-    std::fs::write(out.join("tsconfig.json"), render_tsconfig())?;
-    rep.entry_files = entry_files.len();
+        .filter(|f| {
+            exported
+                .get(&f.rel)
+                .map(|v| !v.is_empty())
+                .unwrap_or(false)
+        })
+        .count();
     Ok(rep)
 }
 

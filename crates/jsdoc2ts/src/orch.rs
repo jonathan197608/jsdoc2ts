@@ -1,11 +1,12 @@
-//! `check` / `build` 编排：apply → `bun fmt` → `bun build`。
+//! `check` 编排：apply → `bun fmt` → `bun x tsc`。
 //!
-//! 只编排、不做类型判断：类型判断在 `analyze`（门禁）与 `tsc`（债务账本）里。
-//! `check` 用 `bun build`（不打二进制）验证产物能被 bun 完整解析与打包；
-//! `build` 再加 `--compile` 出真二进制；`[build] aot=true` 时才追加 `--aot`。
+//! 本工具只负责两件事：**转 TS** 和**类型验收**。入口注册表（ROUTES）与可执行
+//! 二进制（`--compile [--aot]`）由入口项目生成，不在本工具职责内。
 //!
-//! bun 1.5.0 实测下来的两条命令口径（与官网 `bun.com/docs/format`、
-//! `bun.com/docs/bundler/executables` 一致）：
+//! 类型验收的唯一口径是 `tsc`（`tsc` 在真实语料上比 `bun build --aot` 多报约 21%，
+//! 是后者的严超集）。`--aot` 只作终局验收，不进编排。
+//!
+//! bun 1.5.0 实测下来的命令口径（与官网 `bun.com/docs/format` 一致）：
 //!
 //! - `bun fmt` 会跳过 `.gitignore` / `.git/info/exclude` 里的文件，而 `out/ts` 是
 //!   纯中间产物、必然被忽略 —— 必须显式传 `--ignore-path <空文件>` 才格式化得到。
@@ -13,7 +14,6 @@
 //!   会转去跑那个脚本。
 //! - `bun fmt --check` 的退出码是硬契约：`0` 干净、`1` 有文件要格式化、`2` 出错；
 //!   写模式的退出码不作判据（历史上观测到过 2），所以"格式化 + 幂等校验"分两步跑。
-//! - `--aot` 隐含 `--check`（类型不干净不出二进制），`--compile` 本身不检查类型。
 
 use crate::config::Config;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ pub struct Step {
 
 pub struct OrchReport {
     pub steps: Vec<Step>,
+    /// 恒为 `None`：二进制由入口项目产出，本工具不再落 bin。
     pub bin: Option<PathBuf>,
 }
 
@@ -41,28 +42,18 @@ impl OrchReport {
     }
 }
 
-/// `check`：apply → `bun fmt` → `bun build`（不 compile）。
+/// `check`：apply → `bun fmt` → `bun x tsc`（类型验收）。
 pub fn check(
     config_path: &Path,
     out_override: Option<&Path>,
     fix: bool,
 ) -> Result<OrchReport, String> {
-    run(config_path, out_override, false, fix)
-}
-
-/// `build`：check 的流程 + `--compile --aot`。
-pub fn build(
-    config_path: &Path,
-    out_override: Option<&Path>,
-    fix: bool,
-) -> Result<OrchReport, String> {
-    run(config_path, out_override, true, fix)
+    run(config_path, out_override, fix)
 }
 
 fn run(
     config_path: &Path,
     out_override: Option<&Path>,
-    compile: bool,
     fix: bool,
 ) -> Result<OrchReport, String> {
     let (cfg, base) = Config::load(config_path).map_err(|e| e.to_string())?;
@@ -155,54 +146,33 @@ fn run(
         return Ok(OrchReport { steps, bin: None });
     }
 
-    // ③ bun build
-    let entry = ts_dir.join("_entry.ts");
-    let out_file = if compile {
-        base.join(&cfg.build.bin)
+    // ③ bun x tsc：唯一的类型验收口径
+    let tsconfig = ts_dir.join("tsconfig.json");
+    let config_s = tsconfig.to_string_lossy().to_string();
+    let t = run_cmd(
+        &bun,
+        &["x", "tsc", "-p", &config_s, "--pretty", "false"],
+        &base,
+    );
+    let errors = t.stdout.matches("error TS").count() + t.stderr.matches("error TS").count();
+    let tsc_ok = t.code == 0 && errors == 0;
+    let detail = if tsc_ok {
+        "exit=0 类型干净".to_string()
     } else {
-        base.join(&cfg.build.check_out)
-    };
-    if let Some(dir) = out_file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let out_s = out_file.to_string_lossy().to_string();
-    let entry_s = entry.to_string_lossy().to_string();
-    let mut argv: Vec<&str> = vec!["build", &entry_s, "--target=bun", "--outfile", &out_s];
-    if compile {
-        argv.push("--compile");
-        if cfg.build.aot {
-            argv.push("--aot");
-        }
-    }
-    let b = run_cmd(&bun, &argv, &base);
-    let build_ok = b.code == 0;
-    let detail = if build_ok {
-        format!("exit=0 {}", out_file.display())
-    } else if compile && cfg.build.aot {
-        // `--aot` 隐含 `--check`：类型不干净就不出二进制（`--compile` 单独不检查）。
-        let n = b.stderr.matches("error: TS").count();
         format!(
-            "exit={} aot/check 拦下 {n} 条（{}）",
-            b.code,
-            first_error_site(&b.stderr)
+            "exit={} errors={} | {}",
+            t.code,
+            errors,
+            first_ts_error(&t.stdout, &t.stderr)
         )
-    } else {
-        format!("exit={} {}", b.code, first_line(&b.stderr))
     };
     steps.push(Step {
-        name: if compile { "compile" } else { "bundle" },
-        ok: build_ok,
+        name: "tsc",
+        ok: tsc_ok,
         detail,
     });
 
-    Ok(OrchReport {
-        steps,
-        bin: if compile && build_ok {
-            Some(out_file)
-        } else {
-            None
-        },
-    })
+    Ok(OrchReport { steps, bin: None })
 }
 
 struct CmdOut {
@@ -296,11 +266,13 @@ fn last_line(s: &str) -> Option<String> {
         .map(|l| l.to_string())
 }
 
-/// bun 的类型错误形如 `    at D:/.../routes/72.ts:5:65`，取第一条当摘要。
-fn first_error_site(s: &str) -> String {
-    s.lines()
+/// tsc 的错误形如 `out/ts/func/ai_gen.ts(140,11): error TS2365: ...`，取第一条当摘要。
+fn first_ts_error(stdout: &str, stderr: &str) -> String {
+    stdout
+        .lines()
+        .chain(stderr.lines())
         .map(|l| l.trim())
-        .find(|l| l.starts_with("at "))
-        .map(|l| l.trim_start_matches("at ").to_string())
-        .unwrap_or_default()
+        .find(|l| l.contains("error TS"))
+        .unwrap_or("")
+        .to_string()
 }

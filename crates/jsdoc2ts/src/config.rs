@@ -72,6 +72,10 @@ pub struct Apply {
     /// 语料里直接调用、但没有 import 的全局（运行时由宿主注入）
     #[serde(default = "default_host_globals")]
     pub host_globals: Vec<String>,
+    /// 宿主函数声明文件（相对 corpus.root）。里面每个 `@function` 都成为 `declare global` 的一项，
+    /// 参数/返回类型取自 `@param` / `@return`。用于自动覆盖语料的 Rust 宿主函数清单。
+    #[serde(default)]
+    pub host_decl: Option<String>,
 }
 
 impl Default for Apply {
@@ -79,6 +83,7 @@ impl Default for Apply {
         Self {
             out: default_out(),
             host_globals: default_host_globals(),
+            host_decl: None,
         }
     }
 }

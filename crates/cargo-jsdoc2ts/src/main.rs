@@ -12,11 +12,13 @@ const USAGE: &str = "\
 子命令:
   analyze   解析全语料 + 三条冻结检查，输出 Report
   apply     生成 out/ts/*.ts（--out 可指定目录）
-  check     analyze 门禁 → apply → bun fmt → bun build（不 compile）
+  check     analyze 门禁 → apply → bun fmt → bun x tsc（类型验收）
             --fix：先做语义无损的机械化修复（空值守卫 / Date 相减），改的是语料 JS 本身
-  build     check + `--compile`；[build] aot=true 时再追加 `--aot`
   report    渲染 MISSING_ANNOTATION.md / PROBLEMS.md
   baseline  按当前报告写基线文件（--out 可指定路径）
+
+本工具只负责转 TS 与类型验收；入口注册表与可执行二进制（--compile --aot）
+由入口项目生成，故不提供 build 子命令。
 ";
 
 struct Args {
@@ -110,8 +112,13 @@ fn main() -> ExitCode {
         "analyze" => cmd_analyze(&args),
         "report" => cmd_report(&args),
         "apply" => cmd_apply(&args),
-        "check" => cmd_orch(&args, false),
-        "build" => cmd_orch(&args, true),
+        "check" => cmd_orch(&args),
+        "build" => {
+            eprintln!(
+                "error: 本工具只负责转 TS；可执行二进制（含 --aot）由入口项目生成"
+            );
+            ExitCode::from(2)
+        }
         "baseline" => cmd_baseline(&args),
         other => {
             eprintln!("error: 未知子命令 `{other}`\n");
@@ -244,8 +251,8 @@ fn cmd_apply(args: &Args) -> ExitCode {
     }
 }
 
-/// `check` / `build`：analyze 门禁 → apply → `bun fmt` → `bun build [--compile --aot]`。
-fn cmd_orch(args: &Args, compile: bool) -> ExitCode {
+/// `check`：analyze 门禁 → apply → `bun fmt` → `bun x tsc`。
+fn cmd_orch(args: &Args) -> ExitCode {
     // 门禁先行：冻结检查 / 错误侧阻断命中就不进 apply，避免拿废产物去编译
     let report = match jsdoc2ts::analyze(&args.config) {
         Ok(r) => r,
@@ -268,12 +275,7 @@ fn cmd_orch(args: &Args, compile: bool) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let rep = if compile {
-        jsdoc2ts::orch::build(&args.config, args.out.as_deref(), args.fix)
-    } else {
-        jsdoc2ts::orch::check(&args.config, args.out.as_deref(), args.fix)
-    };
-    let rep = match rep {
+    let rep = match jsdoc2ts::orch::check(&args.config, args.out.as_deref(), args.fix) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");
@@ -288,13 +290,10 @@ fn cmd_orch(args: &Args, compile: bool) -> ExitCode {
             s.detail
         );
     }
-    match (&rep.bin, rep.ok()) {
-        (Some(b), true) => {
-            println!("bin → {}", b.display());
-            ExitCode::SUCCESS
-        }
-        (_, true) => ExitCode::SUCCESS,
-        _ => ExitCode::from(1),
+    if rep.ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
     }
 }
 
