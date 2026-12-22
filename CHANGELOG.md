@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 ### Changed（破坏性）
 
 - 子命令收敛为四个：`analyze` / `transpile` / `report` / `baseline`。原 `apply`、`check`、`fix`
