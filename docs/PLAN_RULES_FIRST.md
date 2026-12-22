@@ -139,7 +139,7 @@
 
 **结果**：全量 tsc **637 → 380**（−257），lib **52 → 34**；TS18047 246 → 56、TS2362 29 → 5。语料 `git status` 为空。63 个文件、63 条守卫 + 50 个 Date 操作数。
 
-**产物与追踪**：`apply` 报告新增 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--fix` 语义收窄为"同时写回语料"，默认关闭。
+**产物与追踪**：`fix` 子命令的报告新增 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--write-back` 语义为"同时写回语料"，默认关闭。
 
 ## 5. 阶段 D：重跑语料，出真实缺口
 

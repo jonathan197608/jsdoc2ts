@@ -10,13 +10,13 @@ const USAGE: &str = "\
 用法: cargo jsdoc2ts <子命令> --config <jsdoc2ts.toml>
 
 子命令:
-  analyze   解析全语料 + 三条冻结检查，输出 Report
-  apply     生成 out/ts/*.ts（--out 可指定目录）
-  check     analyze 门禁 → apply → bun fmt → bun x tsc（类型验收）
-            --fix：先做语义无损的机械化修复（空值守卫 / Date 相减），改的是语料 JS 本身
-            --file <相对路径>：只按该文件的 tsc 结果定性（如 --file js/sync），用于逐文件清零
-  report    渲染 MISSING_ANNOTATION.md / PROBLEMS.md
-  baseline  按当前报告写基线文件（--out 可指定路径）
+  analyze    解析全语料 + 三条冻结检查，输出 Report
+  fix        转译出 out/ts/*.ts，并在投影侧做语义无损的机械修复（--out 可指定目录）
+             --write-back：把这些修复也写回语料 JS（默认只落在 out/ts）
+  transpile  analyze 门禁 → fix → bun fmt → bun x tsc（类型验收）
+             --file <相对路径>：只按该文件的 tsc 结果定性（如 --file js/sync），用于逐文件清零
+  report     渲染 MISSING_ANNOTATION.md / PROBLEMS.md
+  baseline   按当前报告写基线文件（--out 可指定路径）
 
 本工具只负责转 TS 与类型验收；入口注册表与可执行二进制（--compile --aot）
 由入口项目生成，故不提供 build 子命令。
@@ -29,7 +29,8 @@ struct Args {
     md: Option<PathBuf>,
     mode: Option<String>,
     out: Option<PathBuf>,
-    fix: bool,
+    /// 把投影侧的机械修复也写回语料 JS（默认只改 `out/ts`）
+    write_back: bool,
     file: Option<String>,
 }
 
@@ -47,7 +48,7 @@ fn parse_args() -> Result<Args, String> {
     let mut md = None;
     let mut mode = None;
     let mut out = None;
-    let mut fix = false;
+    let mut write_back = false;
     let mut file: Option<String> = None;
 
     while let Some(a) = it.next() {
@@ -58,7 +59,8 @@ fn parse_args() -> Result<Args, String> {
             "--md" => md = it.next().map(PathBuf::from),
             "--mode" => mode = it.next(),
             "--out" | "-o" => out = it.next().map(PathBuf::from),
-            "--fix" => fix = true,
+            "--write-back" => write_back = true,
+            "--fix" => return Err("`--fix` 已更名为 `--write-back`".to_string()),
             "--file" => file = it.next(),
             other if other.starts_with("--file=") => {
                 file = Some(other["--file=".len()..].to_string())
@@ -87,7 +89,7 @@ fn parse_args() -> Result<Args, String> {
         md,
         mode,
         out,
-        fix,
+        write_back,
         file,
     })
 }
@@ -119,10 +121,23 @@ fn main() -> ExitCode {
     match args.cmd.as_str() {
         "analyze" => cmd_analyze(&args),
         "report" => cmd_report(&args),
-        "apply" => cmd_apply(&args),
-        "check" => cmd_orch(&args),
+        "fix" => cmd_fix(&args),
+        "transpile" => cmd_transpile(&args),
         "build" => {
             eprintln!("error: 本工具只负责转 TS；可执行二进制（含 --aot）由入口项目生成");
+            ExitCode::from(2)
+        }
+        "apply" | "check" => {
+            let new = if args.cmd == "apply" {
+                "fix"
+            } else {
+                "transpile"
+            };
+            eprintln!(
+                "error: 子命令 `{}` 已更名为 `{new}`（`--fix` 改为 `--write-back`）\n",
+                args.cmd
+            );
+            print!("{USAGE}");
             ExitCode::from(2)
         }
         "baseline" => cmd_baseline(&args),
@@ -239,10 +254,10 @@ fn cmd_analyze(args: &Args) -> ExitCode {
     }
 }
 
-/// `apply`：把 JSDoc + JS 内联改写成 TS，写到 `out/ts`（纯中间产物）。
-fn cmd_apply(args: &Args) -> ExitCode {
+/// `fix`：把 JSDoc + JS 内联改写成 TS，并在投影侧做语义无损的机械修复。
+fn cmd_fix(args: &Args) -> ExitCode {
     let out = args.out.clone();
-    match jsdoc2ts::apply::run(&args.config, out.as_deref(), args.fix) {
+    match jsdoc2ts::apply::run(&args.config, out.as_deref(), args.write_back) {
         Ok(rep) => {
             println!("{}", rep.line());
             for e in rep.errors.iter().take(10) {
@@ -257,8 +272,8 @@ fn cmd_apply(args: &Args) -> ExitCode {
     }
 }
 
-/// `check`：analyze 门禁 → apply → `bun fmt` → `bun x tsc`。
-fn cmd_orch(args: &Args) -> ExitCode {
+/// `transpile`：analyze 门禁 → fix → `bun fmt` → `bun x tsc`。
+fn cmd_transpile(args: &Args) -> ExitCode {
     // 门禁先行：冻结检查 / 错误侧阻断命中就不进 apply，避免拿废产物去编译
     let report = match jsdoc2ts::analyze(&args.config) {
         Ok(r) => r,
@@ -269,7 +284,7 @@ fn cmd_orch(args: &Args) -> ExitCode {
     };
     print!("{}", report.summary());
     if report.strict && args.mode.is_none() && report.has_blocking() {
-        eprintln!("fail-close: 门禁命中，不进 apply（--mode loose 可放行）");
+        eprintln!("fail-close: 门禁命中，不进 fix（--mode loose 可放行）");
         return ExitCode::from(1);
     }
     let regressed = match report_baseline(args, &report) {
@@ -277,14 +292,14 @@ fn cmd_orch(args: &Args) -> ExitCode {
         Err(code) => return code,
     };
     if regressed && report.strict && args.mode.is_none() {
-        eprintln!("fail-close: 债务相对 baseline 上涨，不进 apply");
+        eprintln!("fail-close: 债务相对 baseline 上涨，不进 fix");
         return ExitCode::from(1);
     }
 
-    let rep = match jsdoc2ts::orch::check(
+    let rep = match jsdoc2ts::orch::transpile(
         &args.config,
         args.out.as_deref(),
-        args.fix,
+        args.write_back,
         args.file.as_deref(),
     ) {
         Ok(r) => r,

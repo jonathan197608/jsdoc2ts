@@ -5,10 +5,16 @@
 
 ## [Unreleased]
 
+### Changed（破坏性）
+
+- 子命令按语义更名：`apply` → **`fix`**（转译并修复），`check` → **`transpile`**（完整转译流水线：
+  analyze 门禁 → fix → `bun fmt` → `bun x tsc`）。旧的 `--fix` 开关随之改为 **`--write-back`**
+  （把投影侧的机械修复也写回语料 JS），默认关闭。旧名不再接受，调用时直接报错并提示新名。
+
 ### Added
 
-- 投影侧机械修复（`apply`）：`check`/`apply` **恒**在投影阶段做 `null-guard` 与 `date-arith`，
-  改写只写进 `out/ts`，**语料 JS 一字不动**。`--fix` 语义收窄为"把这些改写也写回语料"，默认关闭。
+- 投影侧机械修复（`fix`）：`fix`/`transpile` **恒**在投影阶段做 `null-guard` 与 `date-arith`，
+  改写只写进 `out/ts`，**语料 JS 一字不动**。`--write-back` 时额外写回语料。
   `null-guard`：可空调用结果（按 Ret 槽判定）在同一函数作用域内从不判空却直接被 `x.y`/`x[k]`/`x()`
   解引用时，在绑定语句后插 `if (x == null) throw`——null 走到解引用本来必抛 `TypeError`，改动只涉及
   抛错点与消息。两种绑定形态都收：`const x = await f()`，以及 `let x; try { x = await f() } catch {}`
@@ -38,7 +44,7 @@
   `return [{}, {}]` 这类"校验失败早退"是"这条分支什么都没给"的证据，不能反过来把
   形状判成必填。语料 TS2741 23 → 5；代价是两条 TS2559（弱类型检查），净 −16（724 → 708）。
 
-- `check --fix` / `apply --fix`：语义无损的机械化修复，直接改写语料 JS（幂等）。
+- `transpile --write-back` / `fix --write-back`：语义无损的机械化修复，直接改写语料 JS（幂等）。
   两条规则：①`null-guard`——可空调用结果（按函数的 Ret 槽判定，不看 `@function` 标签）
   在作用域内没有任何 `!x`/`x == null`/`x?.`/`x ?`/`x ??` 时，语句后插
   `if (x == null) throw new Error("[callee] x 返回空")`；②`date-arith`——两侧都是 `Date`

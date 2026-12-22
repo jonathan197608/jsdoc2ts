@@ -42,23 +42,23 @@ impl OrchReport {
     }
 }
 
-/// `check`：apply → `bun fmt` → `bun x tsc`（类型验收）。
+/// `transpile`：fix → `bun fmt` → `bun x tsc`（类型验收）。
 ///
 /// `only` 给定时只按该文件的 tsc 结果定性（输出目录内相对路径，如 `js/sync`），
 /// 用于逐文件清零：单文件 0 错即视作这一步通过。
-pub fn check(
+pub fn transpile(
     config_path: &Path,
     out_override: Option<&Path>,
-    fix: bool,
+    write_back: bool,
     only: Option<&str>,
 ) -> Result<OrchReport, String> {
-    run(config_path, out_override, fix, only)
+    run(config_path, out_override, write_back, only)
 }
 
 fn run(
     config_path: &Path,
     out_override: Option<&Path>,
-    fix: bool,
+    write_back: bool,
     only: Option<&str>,
 ) -> Result<OrchReport, String> {
     let (cfg, base) = Config::load(config_path).map_err(|e| e.to_string())?;
@@ -66,10 +66,11 @@ fn run(
     let base = std::path::absolute(&base).unwrap_or(base);
     let mut steps: Vec<Step> = Vec::new();
 
-    // ① apply
-    let rep = crate::apply::run(config_path, out_override, fix).map_err(|e| e.to_string())?;
+    // ① fix
+    let rep =
+        crate::apply::run(config_path, out_override, write_back).map_err(|e| e.to_string())?;
     steps.push(Step {
-        name: "apply",
+        name: "fix",
         ok: rep.errors.is_empty(),
         detail: rep.line(),
     });

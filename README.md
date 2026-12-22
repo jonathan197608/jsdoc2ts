@@ -31,22 +31,24 @@ cargo jsdoc2ts analyze --config my.jsdoc2ts.toml --json out\report.json --md out
 # 只出债务账本
 cargo jsdoc2ts report --config my.jsdoc2ts.toml --md out\MISSING_ANNOTATION.md
 
-# 落盘 TS（内联注解 + import 归一 + 删已内联的 JSDoc + 生成 _host/_entry/_types.d.ts/tsconfig）
-cargo jsdoc2ts apply --config my.jsdoc2ts.toml
+# 落盘 TS（内联注解 + import 归一 + 删已内联的 JSDoc + 生成 _host/_types.d.ts/tsconfig）
+# 同时在投影侧做语义无损的机械修复（null 守卫 / Date 相减），语料 JS 不动
+cargo jsdoc2ts fix --config my.jsdoc2ts.toml
 
 # 债务基线：写一份（放语料仓），之后 `[gate] baseline` 指向它，只许降
 cargo jsdoc2ts baseline --config my.jsdoc2ts.toml --out baseline.json
 
-# 三段编排：analyze 门禁 → apply → bun fmt → bun build
-# check 只打包（不查类型、不打二进制）；build 加 --compile 出二进制，[build] aot=true 时才加 --aot
-cargo jsdoc2ts check --config my.jsdoc2ts.toml
+# 全流程：analyze 门禁 → fix → bun fmt → bun x tsc（类型验收）
+cargo jsdoc2ts transpile --config my.jsdoc2ts.toml
 
-# --fix：语义无损的机械化修复，直接改语料 JS（幂等，可重复跑）
-cargo jsdoc2ts check --config my.jsdoc2ts.toml --fix
-cargo jsdoc2ts build --config my.jsdoc2ts.toml
+# 逐文件清零：只按该文件的 tsc 结果定性
+cargo jsdoc2ts transpile --config my.jsdoc2ts.toml --file js/sync
+
+# --write-back：把投影侧的机械修复也写回语料 JS（默认只落在 out/ts）
+cargo jsdoc2ts fix --config my.jsdoc2ts.toml --write-back
 ```
 
-实测（语料重新同步后 431 文件）：
+实测（语料重新同步后 431 文件；下列为历史快照，当时还存在 `build` 子命令，现已移除）：
 
 ```
 files=431 parsed_ok=431 parse_fail=0 | specifiers=1137 bare=1137 relative=0 builtin=0 alias_resolved=1137 | require=0 emit_decls=1554 | ~300ms
@@ -60,7 +62,7 @@ apply: files=431 annotations=4420 projected=261 imports=1137 jsdoc_removed=679 t
   bun build … --compile --outfile dev/out/app      → exit 0，app.exe 159.6 MB，冷启 208 ms
   bun build … --compile --aot                      → exit 1（--aot 隐含 --check，1,729 条类型错拦下）
   bun x tsc -p dev/out/ts/tsconfig.json            → 1,737 条（TS2339 828 / TS7053 303 / TS2551 91 …），全是语料语义类
-  cargo jsdoc2ts check                             → exit 0（apply / fmt / bundle 三步全 ok）
+  cargo jsdoc2ts transpile                         → exit 0（fix / fmt / tsc 三步全 ok）
   cargo jsdoc2ts build                             → exit 0，出二进制
 ```
 

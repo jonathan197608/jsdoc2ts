@@ -392,7 +392,7 @@ enum Ty {
 
 一处判定精度要求：`a.b?.c` 的 `?.` 只容忍 `a.b`，**不**容忍 `a`（取 `a.b` 这一步仍要求 `a` 非空）。把整条链的根都当容忍会漏掉大量真解引用——这一处修正在语料上额外拿到 42 条。
 
-**可追踪**：`apply` 报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`（与 `ts/` 同级，不进公仓），可直接对照语料行号审阅。`--fix` 仍保留，含义是"把这些改写**也**写回语料 JS"，默认关闭。
+**可追踪**：`fix` 子命令的报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`（与 `ts/` 同级，不进公仓），可直接对照语料行号审阅。`--write-back` 的含义是"把这些改写**也**写回语料 JS"，默认关闭——默认形态只有 `out/ts` 变化。
 
 **验证口径**：同一棵树跑 `pwsh tools/debt.ps1 -Regenerate`，看 `tsc.errors` 与 `out/FIXES.md` 条数是否同步变化；若某条修复没带来错误下降，说明该位置的错误另有根因（契约冲突或投影缺口），不是修复失效。
 

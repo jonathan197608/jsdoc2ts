@@ -39,7 +39,7 @@ pub struct ApplyReport {
     pub projected: usize,
     /// 自动补了 `import "./_host"` 的文件数
     pub host_imports: usize,
-    /// `--fix` 改写的文件数 / 插入的守卫数 / Date 相移数
+    /// `--write-back` 写回语料的文件数 / 插入的守卫数 / Date 相移数
     pub fix_files: usize,
     pub fixed_null_guard: usize,
     pub fixed_date_arith: usize,
@@ -1436,11 +1436,13 @@ fn render_tsconfig() -> String {
     .to_string()
 }
 
-/// 跑整轮 apply：读配置 → 逐文件改写 → 写 `out/ts` + 三个生成物。
+/// `fix` 子命令的实现：读配置 → 逐文件改写 → 写 `out/ts` + 三个生成物。
+///
+/// `write_back` 为真时，投影侧的机械修复额外写回语料 JS；默认只落在 `out/ts`。
 pub fn run(
     config_path: &Path,
     out_dir: Option<&Path>,
-    fix: bool,
+    write_back: bool,
 ) -> Result<ApplyReport, Box<dyn std::error::Error>> {
     let (cfg, base) = Config::load(config_path)?;
     let root = cfg.corpus_root(&base);
@@ -1530,9 +1532,9 @@ pub fn run(
             .or_insert_with(|| sanitize(t, &typedef_names, &opaque).render());
     }
 
-    // `--fix` 的两层含义：
+    // 机械修复的两层含义：
     //   ① 恒做（投影侧）：语义无损的机械修复只应用到**内存中的源码**，只体现在 `out/ts`；
-    //   ② `fix=true`：额外把修复写回语料 JS 本身。
+    //   ② `write_back=true`：额外把修复写回语料 JS 本身。
     // 语料一字不动也能让 `out/ts` 过 strict —— 这是"最终产物只有 TS"路线的默认形态。
     {
         // 可空被调者：按每个函数的 Ret 槽（而不是 JSDoc 的 `@function` 标签）取，
@@ -1555,7 +1557,7 @@ pub fn run(
                 continue;
             }
             let new_src = crate::fix::apply(src, edits);
-            if fix {
+            if write_back {
                 if let Some(x) = files.iter().find(|x| &x.rel == rel) {
                     std::fs::write(&x.abs, &new_src)?;
                 }

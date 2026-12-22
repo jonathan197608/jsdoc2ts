@@ -1,9 +1,9 @@
 # jsdoc2ts 配置样例：复制到你的语料仓旁边按实填，不要提交任何真实路径。
 #
 # 用法：
-#   cargo jsdoc2ts analyze --config examples/jsdoc2ts.toml
-#   cargo jsdoc2ts apply   --config examples/jsdoc2ts.toml
-#   cargo jsdoc2ts check   --config examples/jsdoc2ts.toml
+#   cargo jsdoc2ts analyze   --config examples/jsdoc2ts.toml
+#   cargo jsdoc2ts fix       --config examples/jsdoc2ts.toml
+#   cargo jsdoc2ts transpile --config examples/jsdoc2ts.toml
 
 [tool]
 version = "0.1.2"
