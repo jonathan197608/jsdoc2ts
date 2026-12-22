@@ -74,15 +74,32 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
         ..Default::default()
     };
     let mut pending_typedef: Option<String> = None;
+    // `@callback name` 后跟 `@param`/`@return`：这不是被说明函数的形参，而是回调自身的签名，
+    // 必须收进 typedef，否则 `{scriptCallback}` 会被当成未声明的命名类型。
+    let mut pending_callback: Option<(String, Vec<Ty>, Ty)> = None;
 
     for raw in body.lines() {
         let line = clean_line(raw);
         if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("@param") {
+        if let Some(rest) = line.strip_prefix("@callback") {
+            let name = rest
+                .split_whitespace()
+                .find(|w| !w.starts_with('{'))
+                .unwrap_or("")
+                .to_string();
+            if !name.is_empty() && ty::is_type_ident(&name) {
+                pending_callback = Some((name.clone(), Vec::new(), Ty::Unknown));
+                doc.typedefs.insert(name, Ty::Unknown);
+            }
+        } else if let Some(rest) = line.strip_prefix("@param") {
             let (ty, typed, name, optional, default) = parse_param_tag(rest);
-            if !name.is_empty() {
+            if let Some((_, args, _)) = pending_callback.as_mut() {
+                if typed {
+                    args.push(ty);
+                }
+            } else if !name.is_empty() {
                 doc.params.push(ParamDoc {
                     name,
                     ty,
@@ -96,8 +113,14 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
             .or_else(|| line.strip_prefix("@return"))
         {
             let (ty, typed) = parse_type_head(rest);
-            doc.returns = Some(ty);
-            doc.returns_typed = typed;
+            if let Some((_, _, ret)) = pending_callback.as_mut() {
+                if typed {
+                    *ret = ty;
+                }
+            } else {
+                doc.returns = Some(ty);
+                doc.returns_typed = typed;
+            }
         } else if let Some(rest) = line
             .strip_prefix("@throws")
             .or_else(|| line.strip_prefix("@throw"))
@@ -190,6 +213,9 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
         } else if line.starts_with('@') {
             // 其余标签（@description/@example/@author…）不参与定型
         }
+    }
+    if let Some((name, args, ret)) = pending_callback {
+        doc.typedefs.insert(name, Ty::Fn(args, Box::new(ret)));
     }
     doc
 }

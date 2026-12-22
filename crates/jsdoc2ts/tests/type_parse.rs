@@ -131,3 +131,53 @@ fn empty_literal_join_relaxes_shape() {
     let j2 = jsdoc2ts::ty::join(&shape, &empty);
     assert_eq!(j2.render(), "{ resultMsg?: string }", "{j2:?}");
 }
+
+#[test]
+fn prefix_nullable_and_bracket_array() {
+    // `{?T}` 是 JSDoc 的前缀可空写法，与 `{T|null}` 同义
+    assert_eq!(p("{?string}").render(), "string | null");
+    assert_eq!(p("{?Array<string>}").render(), "string[] | null");
+    // `[T]` 是 JSDoc 的数组前缀简写（对象元素按既有渲染规则加括号）
+    assert_eq!(p("{[{a: string}]}").render(), "({ a: string })[]");
+    assert_eq!(p("{[string]}").render(), "string[]");
+}
+
+#[test]
+fn function_signature_with_param_names() {
+    // Closure 风格的形参名要在顶层冒号处切开，只取类型侧
+    assert_eq!(
+        p("{function(numberCard:NumberCard, phoneType:String)}").render(),
+        "(NumberCard, string) => any"
+    );
+    assert_eq!(
+        p("{function(a: string): boolean}").render(),
+        "(string) => boolean"
+    );
+    // 对象类型自带冒号时不能被当形参名
+    assert_eq!(
+        p("{function(cfg: {a: string})}").render(),
+        "({ a: string }) => any"
+    );
+}
+
+#[test]
+fn sentinel_union_is_not_incoherent() {
+    use jsdoc2ts::ty::{classify_union, UnionClass};
+    // R19′：`payload | boolean` 是"值或缺席"，与 `T | null` 同价
+    let u = p("{*|boolean}");
+    match u {
+        Ty::Union(arms) => assert_eq!(classify_union(&arms), UnionClass::Sentinel),
+        other => panic!("{other:?}"),
+    }
+    let n = p("{number|boolean}");
+    match n {
+        Ty::Union(arms) => assert_eq!(classify_union(&arms), UnionClass::Sentinel),
+        other => panic!("{other:?}"),
+    }
+    // 两臂都不是 boolean 的真 incoherent 仍要拦
+    let bad = p("{string|number}");
+    match bad {
+        Ty::Union(arms) => assert_eq!(classify_union(&arms), UnionClass::Incoherent),
+        other => panic!("{other:?}"),
+    }
+}

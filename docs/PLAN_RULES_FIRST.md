@@ -162,11 +162,13 @@
 - 注释同步：2 处 `@returns` 描述里的"返回 false"改为"返回 null"，1 处 `@returns {Promise<void>}` 改为 `{Promise<Object|null>}`（该函数实际透传 mutation 结果）。
 - 结果：`jsdoc_mismatch` 7 → **1**（仅剩 `func/remind_task.js` 的 `readRemindConfig`，其值域确实含 `AnyObj`，归批 4 的 schema 投影）；`tsc.errors` 334 → **333**。
 
-**gate 剩余 17 条既有注释问题的归因（本轮未动，多为工具侧缺口，不宜改语料迁就）**
+**gate 剩余 17 条既有注释问题：12 条已由工具侧合法写法补齐消掉，5 条语料注释已改，全部清零**
 
-- `malformed_jsdoc_type` 6 条：`Set<string>`、内联对象字面量 `{a: string, ...}` 被当作"不是类型名"。TS 本身合法，应补工具侧的泛型与对象字面量解析。
-- `unresolved_named_type` 7 条：`unknown` 未被识别为 TS 内置类型（2 条）；`ifback`/`scriptCallback`/`clearCallback`/`type` 是能力集里没有声明的命名类型，可补 `@typedef`。
-- `union_incoherent` 4 条：3 条是 `payload | boolean` 哨兵（同族问题，改 `|| null` 可消）；1 条是参数位 `string | string[]`，属合法 TS 类型，R27′ 不应约束入参位。
+- `malformed_jsdoc_type` 6 → **0**：`Set<string>`（已渲染泛型）、`function(name:T,...)`（Closure 回调签名）、`[T]` 前缀数组、`{?T}` 前缀可空都补进 `parse_jsdoc`；`pay.js` 那 3 条超长嵌套对象是被 `Promise<{…}|null>` 的顶层 `|` 拆坏，随签名解析修正一并消掉。
+- `unresolved_named_type` 7 → **0**：`unknown`/`never`/`object`/`symbol`/`bigint`/`void` 归入 TS 内置名；`@callback name` 登记为 typedef（`scriptCallback`/`ifback` 本就是 `@callback` 声明的，此前没被读进已知类型表）；`realname.js:672` 的 `{type}` 是笔误，改 `{string}`。
+- `union_incoherent` 4 → **0**：R19′ 新增 `Sentinel` 分类（`payload | boolean` 与 `T | null` 同价，不再指控）；R27′ 收窄为**只判返回位**（参数位 `string | string[]` 合法）。
+
+**连带收益**：`@callback` 被识别后，回调形参有了真实签名，`tsc.errors` 333 → **299**（-34），`gen.record_any` 923 → 918；baseline 已按此重设（`up=0 down=0 ok`）。
 
 **TS2345（86）已归因**：绝大多数是"可选字段直接当必填实参"（`includes(x)`、`parseInt(x)`），运行时不抛，属真实契约不匹配。按 R31「声明覆盖证据 → 按声明」，它不构成放宽被调契约的理由：处置分两半——工具侧把证据判准（R39/R11，本轮已做），声明侧按 `jsdoc_mismatch` 补可空（纯 JSDoc 修改）。
 

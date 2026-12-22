@@ -134,11 +134,12 @@ sentinel_idiom(slot) ⟺ 证据里同时有 Bool 与 payload ∧ ¬slot.nullable
 classify_union(arms) =
   single          len = 1
   nullable        恰一臂非 nullish，其余全为 null/undefined   → 保拼写
+  sentinel        恰两臂且其一是 boolean（payload | false）      → R19′ 值或缺席，与 T|null 同价
   discriminated   全为对象，且有同名字段（kind/type/status/code/ok）类型互异
-  incoherent      其余 → ProblemKind::UnionIncoherent
+  incoherent      其余 → ProblemKind::UnionIncoherent，**只判返回位**
 ```
 
-`boolean | T` 先由 R19′ 处理，不重复进本规则（互斥优先）。语料实例 `routes/问卷填写.js:16` 的 `string|Object` → `incoherent`，整改方向是改成判别联合，不是收成单一类型。
+`boolean | T` 先由 R19′ 处理，不重复进本规则（互斥优先）。参数位的 `string | string[]` 是合法 TS，不进本规则（2026-12-22 收敛）。语料实例 `routes/问卷填写.js:16` 的 `string|Object` → `incoherent`，整改方向是改成判别联合，不是收成单一类型。
 
 ### 3.3 R30′ 规则保留，只换默认值为显式 `any`
 
@@ -168,7 +169,9 @@ R30′  default(⊥) = `any`      必须显式写出，禁止留空
 | 3 | `[types] opaque` 里的名字 | `Record<string, any>`，M3 生成 interface 后逐项删除 | `opaque_named_type` |
 | 4 | SDL 里有同名类型 | 保持具名（投影用） | 静默 |
 | 5 | 其余合法标识符 | 保持具名但**未声明** | `unresolved_named_type`（阻断） |
-| 6 | 不是合法标识符（`{numberCard,phoneType:String`、截断的 `{certNo:`） | `Record<string, any>` | `malformed_jsdoc_type`（阻断） |
+| 6 | 不是合法标识符，且不是已渲染泛型/回调签名（截断的 `{certNo:`、`{a: }`） | `Record<string, any>` | `malformed_jsdoc_type`（阻断） |
+
+第 6 条是**收窄后**的口径（2026-12-22）：`Set<string>` 这类已渲染泛型串、`function(a: T): R` 这类回调签名、`[T]` 前缀数组、`{?T}` 前缀可空都是合法 JSDoc，先由 `parse_jsdoc` 落到 `Ty`，落到这里的只剩真正写坏的类型串。`unknown`/`never`/`object`/`symbol`/`bigint`/`void` 归入第 2 类的 TS 内置名，不再算第 5 类。`@callback name` 与 `@typedef` 同为第 2 类的来源。
 
 第 2 步的跨文件收集是硬要求：`@typedef Extra` 声在 `js/lib_a.js`、却在别的文件被引用，按单文件判会误报未声明。第 5 类才是"语料真问题"——把本地函数名当类型写（`@param {localHelper} arg`）就属这类，整改方向是补 `@typedef` 或改注释。
 

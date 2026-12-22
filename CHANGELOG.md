@@ -7,11 +7,21 @@
 
 ### Added
 
+- **JSDoc 合法写法补齐**（此前被误判成 `malformed_jsdoc_type` / `unresolved_named_type`，语料实测把这两类清到 0）：
+  - 前缀可空 `{?T}` ≡ `{T|null}`（TS 的 JSDoc 解析同义）；
+  - 数组前缀简写 `[T]`（`[{a: string}]`），此前只认 `T[]` 后缀；
+  - 回调签名 `function(a: T, b: U): R`，含 Closure 风格的 `name:Type` 形参名（顶层冒号切分）；
+  - `@callback name` 登记为 typedef（后随的 `@param`/`@return` 归回调自身，不再当成被说明函数的形参/返回）；
+  - 已渲染泛型串（`Set<string>`）不再被判 `malformed`，也不再被 `sanitize` 洗成 `Record<string, any>`；
+  - `unknown`/`never`/`object`/`symbol`/`bigint`/`void` 视为 TS 内置名，不再要求 typedef 或 SDL 来源。
+- **R19′ 哨兵联合**：`classify_union` 新增 `Sentinel` 分类，`payload | boolean`（`return x || false`）判为"值或缺席"，与 `T | null` 同价，不再报 `union_incoherent`。
+- `type_parse` 新增 3 条用例（前缀可空与 `[T]`、带形参名的回调签名、哨兵联合分类）。
+- **R27′ 只管返回位**：参数位 `string | string[]` 是合法 TS，不再判 `incoherent`。
 - **R5 声明与证据分离**：`Slot` 增 `declared`（JSDoc 契约，不参与 join）/ `evidence`（代码证据）/ `nullable`（R39 可空标记）。`ty` 由声明优先、证据兜底求解。
 - **R3 路径槽**：新增名字环境 `Scope`（形参类型 + `const` 绑定的单向注入）与文件级 `@typedef` 字段表；`o.f`、`o?.f`、`arr[i]` 能落到字段与元素类型，`ChainExpression` 单独解包。同时建出 `SlotKind::Field` / `SlotKind::Local` 枚举位（R1）。
 - **R39 null 只作可空信号**：`return null` / `return undefined` 不再进证据列表，只置 `nullable`；与有型分支并存时包 `Opt`，独占时落 ⊥ 交 R30′ 显式 `any`。
 - 早退空形状 `return [{}, {}]` 与全形状 return 并存时，`Array<Obj>` → `Array<Partial<Obj>>`（此前只认顶层 `return {}`）。
-- **R31 出账**：新增 `jsdoc_mismatch`（`decl_covers` 按类型类别判声明是否覆盖证据）。语料实测 7 条，全部是声明侧缺陷（`return false` 哨兵被声明成数组、`@returns {undefined}` 却返布尔），改注释即可。箭头函数不判（JSDoc 归属不可靠）。
+- **R31 出账**：新增 `jsdoc_mismatch`（`decl_covers` 按类型类别判声明是否覆盖证据）。语料实测 7 条，全部是"代码用 `false` 表示缺席、声明用 `null`"（`return false` 哨兵被声明成数组、`@returns {undefined}` 却返布尔），已按 `false` → `null` 收敛到 1 条。箭头函数不判（JSDoc 归属不可靠）。
 
 ### Changed
 

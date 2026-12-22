@@ -1220,7 +1220,10 @@ fn sanitize(
     use crate::ty::Ty;
     match t {
         Ty::Named(n) => {
-            if !crate::ty::is_type_ident(n) {
+            if crate::ty::is_rendered_generic(n) {
+                // `Set<string>` 这类已经渲染好的泛型串：直接落地，别洗成 AnyObj
+                Ty::Named(n.clone())
+            } else if !crate::ty::is_type_ident(n) {
                 Ty::AnyObj
             } else if opaque.contains(n) && !typedefs.contains(n) {
                 // `opaque` 与传输层载荷（Graphql/Golang/Json）都没有可用结构 → Record<string, any>

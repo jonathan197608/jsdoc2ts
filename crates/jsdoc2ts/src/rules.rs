@@ -142,22 +142,25 @@ pub fn check(f: &FnReport, imported: &std::collections::BTreeSet<String>, out: &
                 }
             }
         }
-        if let Ty::Union(arms) = &s.ty {
-            if classify_union(arms) == UnionClass::Incoherent {
-                out.push(Problem {
-                    kind: ProblemKind::UnionIncoherent,
-                    file: f.file.clone(),
-                    line: f.line,
-                    col: 0,
-                    severity: Default::default(),
-                    detail: format!(
-                        "{} {}:{} = {}（R27′ incoherent，应改判别联合）",
-                        fname(f),
-                        s.kind.as_str(),
-                        s.name,
-                        s.ty.render()
-                    ),
-                });
+        // R27′ 只管返回位：`string | string[]` 这类入参联合是合法 TS，不构成 incoherent。
+        if s.kind == SlotKind::Ret {
+            if let Ty::Union(arms) = &s.ty {
+                if classify_union(arms) == UnionClass::Incoherent {
+                    out.push(Problem {
+                        kind: ProblemKind::UnionIncoherent,
+                        file: f.file.clone(),
+                        line: f.line,
+                        col: 0,
+                        severity: Default::default(),
+                        detail: format!(
+                            "{} {}:{} = {}（R27′ incoherent，应改判别联合）",
+                            fname(f),
+                            s.kind.as_str(),
+                            s.name,
+                            s.ty.render()
+                        ),
+                    });
+                }
             }
         }
     }

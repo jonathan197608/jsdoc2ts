@@ -191,6 +191,9 @@ pub enum UnionClass {
     Single,
     Nullable,
     Discriminated,
+    /// R19′ 哨兵族：`payload | boolean`（`return x || false`）就是"值或缺席"，
+    /// 与 `T | null` 同价，不该按 incoherent 指控。
+    Sentinel,
     Incoherent,
 }
 
@@ -204,6 +207,10 @@ pub fn classify_union(arms: &[Ty]) -> UnionClass {
         .collect();
     if non_nullish.len() == 1 {
         return UnionClass::Nullable;
+    }
+    // 恰好一臂是 boolean 的二元联合 = R19′ 的值或缺席
+    if non_nullish.len() == 2 && non_nullish.iter().any(|a| matches!(a, Ty::Bool)) {
+        return UnionClass::Sentinel;
     }
     if non_nullish.iter().all(|a| matches!(a, Ty::Obj(_))) {
         const DISCRIMINATORS: &[&str] = &["kind", "type", "status", "code", "ok"];
@@ -316,6 +323,13 @@ pub fn parse_jsdoc(raw: &str) -> Ty {
     if let Some(inner) = strip_outer_brace(s) {
         return parse_jsdoc(inner);
     }
+    // JSDoc 前缀可空写法 `{?T}` ≡ `{T|null}`（TS 的 JSDoc 解析同义）。只认长度 >1，
+    // 单独的 `?` 是"任意类型"，留给下面的 match。
+    if s.len() > 1 {
+        if let Some(rest) = s.strip_prefix('?') {
+            return Ty::Opt(Box::new(parse_jsdoc(rest)));
+        }
+    }
     // `string=` / `string?` 的 JSDoc 可选写法
     let s = s.trim_end_matches('=').trim_end_matches('?').trim();
     // JSDoc 旧式泛型 `Array.<T>` / `Object.<K,V>`
@@ -369,6 +383,16 @@ pub fn parse_jsdoc(raw: &str) -> Ty {
     // 数组后缀
     if let Some(base) = s.strip_suffix("[]") {
         return Ty::Array(Box::new(parse_jsdoc(base)));
+    }
+
+    // JSDoc 的数组前缀简写 `[T]`（`[{a: string}]`、`[string]`）
+    if s.len() >= 2 && s.starts_with('[') && s.ends_with(']') {
+        return Ty::Array(Box::new(parse_jsdoc(&s[1..s.len() - 1])));
+    }
+
+    // 回调签名 `function(a: T, b: U): R`（Closure 风格，形参名可省）
+    if let Some(f) = parse_fn_signature(s) {
+        return f;
     }
 
     // 内联对象字面量：`{{a: string, b?: number}}`
@@ -477,6 +501,63 @@ pub fn join_all(mut tys: Vec<Ty>) -> Ty {
     acc
 }
 
+/// `function(a: T, b: U): R` / `Function(a)` → `Ty::Fn`。形参写成 `name:Type` 时取类型侧。
+fn parse_fn_signature(s: &str) -> Option<Ty> {
+    let rest = s
+        .strip_prefix("function(")
+        .or_else(|| s.strip_prefix("Function("))?;
+    let mut depth = 1i32;
+    let mut end = None;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = end?;
+    let params = &rest[..close];
+    let tail = rest[close + 1..].trim();
+    let ret = tail
+        .strip_prefix(':')
+        .map(parse_jsdoc)
+        .unwrap_or(Ty::Unknown);
+    let args = split_top(params, ',')
+        .into_iter()
+        .filter(|a| !a.trim().is_empty())
+        .map(|a| {
+            // 形参名在顶层冒号左侧（`numberCard:NumberCard`）；类型自身带冒号时以左侧名字为准
+            match split_param_name(a.trim()) {
+                Some((name, ty)) if is_type_ident(name) => parse_jsdoc(ty),
+                _ => parse_jsdoc(a.trim()),
+            }
+        })
+        .collect();
+    Some(Ty::Fn(args, Box::new(ret)))
+}
+
+/// 顶层第一个冒号切成 `(形参名, 类型)`；只在括号/花括号/方括号之外生效。
+fn split_param_name(s: &str) -> Option<(&str, &str)> {
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices() {
+        match c {
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' | ')' | ']' | '}' => depth -= 1,
+            ':' if depth == 0 => {
+                return Some((s[..i].trim(), s[i + 1..].trim()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn split_top(s: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
@@ -513,6 +594,39 @@ pub fn is_type_ident(s: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// TS 内置、无需 typedef 也没有 SDL 来源的类型名（`unknown` 曾被误判成未声明命名类型）。
+pub fn is_ts_builtin(s: &str) -> bool {
+    matches!(
+        s,
+        "unknown" | "never" | "object" | "symbol" | "bigint" | "void"
+    )
+}
+
+/// 已渲染成泛型形态的类型串（`Set<string>`、`Map<string, any>`）：左侧是标识符、
+/// 尖括号配对。它不能当标识符用，但作为 TS 类型串完全合法，不该判 malformed。
+pub fn is_rendered_generic(s: &str) -> bool {
+    let Some(open) = s.find('<') else {
+        return false;
+    };
+    if !s.ends_with('>') || !is_type_ident(&s[..open]) {
+        return false;
+    }
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// `{…}` → 去掉一层配对的外层花括号；不配对（如 `{{a}}|null` 已先行拆解）则不动。

@@ -65,6 +65,8 @@ fn resolve_named(t: &mut ty::Ty, c: &NamedCtx<'_>) -> NamedOut {
                 *t = ty::Ty::AnyObj;
             } else if c.known.contains(n) {
                 // 语料自己的 @typedef / TS 全局内置类型
+            } else if ty::is_ts_builtin(n) || ty::is_rendered_generic(n) {
+                // TS 内置名（unknown/never/…）与已渲染泛型（Set<string>）无需来源
             } else if !ty::is_type_ident(n) {
                 // 压根不是类型名（手写对象写坏了）：不猜，记账要求改注释
                 out.malformed.push(n.clone());
