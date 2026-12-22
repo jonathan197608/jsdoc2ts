@@ -2,10 +2,10 @@
 //!
 //! 只做两类**运行时等价**的改写，且都只插入、不删除、不重排：
 //!
-//! - `null-guard`：`const x = await golang(...)` 这类可空调用结果，若在作用域内
+//! - `null-guard`：可空函数调用的结果（如 `const x = await f(...)`），若在作用域内
 //!   没有任何"容忍 null"的用法（`!x` / `x == null` / `x?.` / `x ?` / `x ??`），
 //!   就在语句后插 `if (x == null) throw new Error(...)`。今天 null 路径上第一次
-//!   解引用本来就会抛 `TypeError`（`isEmptyObject(null)` 也是抛），异常沿同一条链
+//!   解引用本来就会抛 `TypeError`（传给判空工具函数同样会抛），异常沿同一条链
 //!   上抛，改动只涉及错误消息与抛错位置。
 //! - `date-arith`：两侧都是 `Date` 的 `-` 运算，两侧各补 `.getTime()`
 //!   （`Date.prototype.valueOf` 返回的就是 `[[DateValue]]`，与 `getTime()` 逐位相同）。
