@@ -122,9 +122,7 @@ fn main() -> ExitCode {
         "apply" => cmd_apply(&args),
         "check" => cmd_orch(&args),
         "build" => {
-            eprintln!(
-                "error: 本工具只负责转 TS；可执行二进制（含 --aot）由入口项目生成"
-            );
+            eprintln!("error: 本工具只负责转 TS；可执行二进制（含 --aot）由入口项目生成");
             ExitCode::from(2)
         }
         "baseline" => cmd_baseline(&args),

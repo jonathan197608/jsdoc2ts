@@ -254,6 +254,11 @@ pub fn render(
             if site.var_end == 0 || site.has_annotation {
                 continue;
             }
+            // 传输层返回 JSON 字符串，SDL 形状只对 `JSON.parse` 之后的值成立；
+            // 被 `JSON.parse(await gql(...))` 包着的点，形状归 parse 的结果，这里不贴。
+            if site.json_parse {
+                continue;
+            }
             let Ok((sh, _)) = crate::project::shape_of(schema, &site) else {
                 continue;
             };
@@ -921,7 +926,9 @@ fn parse_host_decl(path: &Path) -> Vec<HostFn> {
             }
         } else if let Some(rest) = l.strip_prefix("@param") {
             let rest = rest.trim();
-            let Some(close) = rest.find('}') else { continue };
+            let Some(close) = rest.find('}') else {
+                continue;
+            };
             let ty = jsdoc_to_ts(&rest[..close]);
             let nm = rest[close + 1..]
                 .trim()
@@ -1008,7 +1015,11 @@ fn uses_host(src: &str, host: &std::collections::BTreeSet<String>) -> bool {
             let mut from = 0usize;
             while let Some(p) = src[from..].find(&pat) {
                 let at = from + p;
-                let prev = src.as_bytes().get(at.wrapping_sub(1)).copied().unwrap_or(b' ');
+                let prev = src
+                    .as_bytes()
+                    .get(at.wrapping_sub(1))
+                    .copied()
+                    .unwrap_or(b' ');
                 if !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'$' || prev == b'.') {
                     return true;
                 }
@@ -1573,12 +1584,7 @@ pub fn run(
                 .iter()
                 .any(|(p, _)| f.rel.starts_with(&format!("{p}/")) || f.rel == *p)
         })
-        .filter(|f| {
-            exported
-                .get(&f.rel)
-                .map(|v| !v.is_empty())
-                .unwrap_or(false)
-        })
+        .filter(|f| exported.get(&f.rel).map(|v| !v.is_empty()).unwrap_or(false))
         .count();
     Ok(rep)
 }

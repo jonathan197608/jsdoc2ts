@@ -174,7 +174,10 @@ fn run(
             if lines.is_empty() {
                 (
                     true,
-                    format!("{} 0 errors（全量 {errors}）", needle.trim_start_matches('/')),
+                    format!(
+                        "{} 0 errors（全量 {errors}）",
+                        needle.trim_start_matches('/')
+                    ),
                 )
             } else {
                 (

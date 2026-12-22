@@ -28,6 +28,12 @@ pub struct CallSite {
     pub var_end: u32,
     /// 声明处已有 TS 类型注解：不再重复写
     pub has_annotation: bool,
+    /// 调用点是否被 `JSON.parse(...)` 包着。
+    ///
+    /// 传输层（`gql`/`gql_complete`）返回的是 **JSON 字符串**，SDL 投影出的对象形状
+    /// 只对 `JSON.parse` 之后的值成立。`const s = await gql(...)` 里的 `s` 是 string，
+    /// 给它贴对象形状是硬错（`TS2322 Type 'string' is not assignable to ...`）。
+    pub json_parse: bool,
 }
 
 /// 一个选择集节点：`alias: name(args) { sub }`。
@@ -151,6 +157,7 @@ impl<'a> Visit<'a> for CallScan<'a> {
                                 query: raw,
                                 var_end,
                                 has_annotation: has_ann,
+                                json_parse: false,
                             });
                         }
                     }
