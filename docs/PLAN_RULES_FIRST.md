@@ -153,13 +153,20 @@
 3. **R3 路径槽**：新增 `Scope`（形参类型 + `const` 绑定的单向名字环境）与 `@typedef` 字段表，`o.f` / `o?.f` / `arr[i]` 能落到字段与元素类型；`ChainExpression` 单独解包（`?.` 信息在内部节点上）。
 4. **早退空形状**：`return [{}, {}]` 与全形状 return 并存时，`Array<Obj>` → `Array<Partial<Obj>>`。此前只认顶层 `return {}`，`routes/178` 一类 18 条 TS2741 由此消掉。
 
-**R31 的 7 条 `jsdoc_mismatch` 已逐条核对，无一是注释笔误**，全部是"代码的值域与声明的口径不一致"，改注释消不掉：
+**R31 的 7 条 `jsdoc_mismatch`：已定位为「代码用 `false` 表示缺席、声明用 `null`」并按 `false`→`null` 落地**
 
-- 5 条是哨兵写法 `return x || false` 与声明 `T|null` 的冲突（`queryPhoneSerialNumber`×2、`orderEQ`、`orderEQCodeOnly`、`campOn`、`removePhoneReal` 的 `Promise<void>`）。按 R19′，`x || false` 的真实类型是 `payload | false`；而 R38 只允许 `T|null`，声明侧无法写成三臂联合。要么语料把 `|| false` 换成 `?? null`（**逻辑不等价**：`||` 会把 `0`/`""` 折叠成 false，属逻辑改动，需批准），要么保留记账。
-- 1 条 `readRemindConfig`：声明 `any[]`，但函数有 `return parsed`（`JSON.parse` 静态返回 `AnyObj`，R43）与 `return parsed?.data?.query || ...` 两条分支，值域确实含对象。属 R43 投影口径与声明的差异，归批 4 的 schema 投影（`entity_eq` 的返回形状）。
-- 1 条 `removePhoneReal` 同上（`resp?.upsert_order_events || false`）。
+处置（语料侧 6 处代码 + 3 处注释，均为单 token 或描述层改动）：
 
-结论：这 7 条**不改语料**，作为"代码语义待统一"的账留着；批 2 之后若仍剩，再单独提语料侧方案。
+- 5 处 `return payload || false` → `return payload || null`（`js/logistics.js`、`js/util.js`×2、`js/realname.js`、`routes/38*.js` 的 `queryPhoneSerialNumber`），另 1 处三元 `? phoneUimSerials : false` → `: null`。
+- 等价性：payload 均为数组/对象，`||` 与 `|| null` 结果一致；调用点全为 truthiness 判断，无 `=== false`。
+- 注释同步：2 处 `@returns` 描述里的"返回 false"改为"返回 null"，1 处 `@returns {Promise<void>}` 改为 `{Promise<Object|null>}`（该函数实际透传 mutation 结果）。
+- 结果：`jsdoc_mismatch` 7 → **1**（仅剩 `func/remind_task.js` 的 `readRemindConfig`，其值域确实含 `AnyObj`，归批 4 的 schema 投影）；`tsc.errors` 334 → **333**。
+
+**gate 剩余 17 条既有注释问题的归因（本轮未动，多为工具侧缺口，不宜改语料迁就）**
+
+- `malformed_jsdoc_type` 6 条：`Set<string>`、内联对象字面量 `{a: string, ...}` 被当作"不是类型名"。TS 本身合法，应补工具侧的泛型与对象字面量解析。
+- `unresolved_named_type` 7 条：`unknown` 未被识别为 TS 内置类型（2 条）；`ifback`/`scriptCallback`/`clearCallback`/`type` 是能力集里没有声明的命名类型，可补 `@typedef`。
+- `union_incoherent` 4 条：3 条是 `payload | boolean` 哨兵（同族问题，改 `|| null` 可消）；1 条是参数位 `string | string[]`，属合法 TS 类型，R27′ 不应约束入参位。
 
 **TS2345（86）已归因**：绝大多数是"可选字段直接当必填实参"（`includes(x)`、`parseInt(x)`），运行时不抛，属真实契约不匹配。按 R31「声明覆盖证据 → 按声明」，它不构成放宽被调契约的理由：处置分两半——工具侧把证据判准（R39/R11，本轮已做），声明侧按 `jsdoc_mismatch` 补可空（纯 JSDoc 修改）。
 
