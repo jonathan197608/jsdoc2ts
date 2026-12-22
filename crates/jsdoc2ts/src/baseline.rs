@@ -123,6 +123,7 @@ const ALL_KINDS: &[ProblemKind] = &[
     ProblemKind::DynamicRequire,
     ProblemKind::IoError,
     ProblemKind::MissingAnnotation,
+    ProblemKind::MissingExportDoc,
     ProblemKind::UnresolvedNamedType,
     ProblemKind::UnionIncoherent,
     ProblemKind::SentinelIdiom,

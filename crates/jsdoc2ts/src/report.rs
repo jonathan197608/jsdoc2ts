@@ -13,6 +13,9 @@ pub enum ProblemKind {
     DynamicRequire,
     IoError,
     MissingAnnotation,
+    /// 逃逸文件（tsc 无法清零、仍以 `.js` 交付）的 export 函数必须有完整 JSDoc：
+    /// 否则调用方（`.ts` 侧）拿不到契约，等于把债务藏在边界外。
+    MissingExportDoc,
     UnresolvedNamedType,
     UnionIncoherent,
     SentinelIdiom,
@@ -41,6 +44,7 @@ impl ProblemKind {
             ProblemKind::DynamicRequire => "dynamic_require",
             ProblemKind::IoError => "io_error",
             ProblemKind::MissingAnnotation => "missing_annotation",
+            ProblemKind::MissingExportDoc => "missing_export_doc",
             ProblemKind::UnresolvedNamedType => "unresolved_named_type",
             ProblemKind::UnionIncoherent => "union_incoherent",
             ProblemKind::SentinelIdiom => "sentinel_idiom",

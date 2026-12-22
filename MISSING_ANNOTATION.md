@@ -3,16 +3,16 @@
 口径：只算声明式函数（导出函数 / 入口 main / 具名函数）的 param+ret 槽。
 箭头函数的形参由调用点上下文定型，不吃 TS7006，单列统计、不进债务清单。
 
-语料 433 个文件。声明式函数 1256 个 / 3206 个槽：JSDoc 声明 2524（78.7%），局部推断 89，显式 any 593（18.5%）。
+语料 433 个文件。声明式函数 1256 个 / 3207 个槽：JSDoc 声明 2525（78.7%），局部推断 111，显式 any 571（17.8%）。
 
-对照：箭头函数 1454 个 / 2528 个槽，其中 any 1487（58.8%，上下文定型待 M3 `bun --aot` 复核）。
+对照：箭头函数 1455 个 / 2531 个槽，其中 any 1490（58.9%，上下文定型待 M3 `bun --aot` 复核）。
 
 | 侧（全量，含箭头） | 总 | JSDoc | 推断 | any |
 |---|---|---|---|---|
-| param | 3024 | 1605 | 1 | 1418 |
-| ret | 2710 | 1003 | 1045 | 662 |
+| param | 3027 | 1606 | 2 | 1419 |
+| ret | 2711 | 999 | 1070 | 642 |
 
-债务共 593 处：边界缺口（必须补标注）75 处，非边界（可留 any，只做配额收敛）518 处。
+债务共 571 处：边界缺口（必须补标注）74 处，非边界（可留 any，只做配额收敛）497 处。
 
 ## 边界缺口
 
@@ -82,7 +82,6 @@
 | js/sync.js:465 | escapeStr | raw | param |
 | js/util.js:1004 | removeEmpty | obj | param |
 | js/util.js:1004 | removeEmpty | $ret | ret |
-| routes/130.js:12 | route | $ret | ret |
 | routes/15复机失败.js:14 | route | code | param |
 | routes/15复机成功.js:13 | route | code | param |
 | routes/163交付不成功.js:13 | route | code | param |
@@ -113,52 +112,51 @@
 | js/ai.js | 1 |
 | js/sync.js | 4 |
 | js/util.js | 1 |
-| routes/10.js | 8 |
+| routes/10.js | 4 |
 | routes/109.js | 3 |
 | routes/11.js | 7 |
 | routes/110.js | 1 |
-| routes/112.js | 28 |
+| routes/112.js | 26 |
 | routes/118.js | 30 |
-| routes/128审核确认.js | 4 |
+| routes/128审核确认.js | 3 |
 | routes/130.js | 3 |
 | routes/13过收费成功.js | 1 |
 | routes/146.js | 1 |
-| routes/150.js | 1 |
-| routes/164.js | 6 |
-| routes/165.js | 8 |
+| routes/164.js | 3 |
+| routes/165.js | 5 |
 | routes/167.js | 1 |
 | routes/17.js | 2 |
-| routes/172.js | 10 |
+| routes/172.js | 9 |
 | routes/174上传三照成功.js | 2 |
 | routes/178.js | 10 |
 | routes/182.js | 33 |
 | routes/184.js | 1 |
 | routes/20.js | 1 |
-| routes/23.js | 4 |
+| routes/23.js | 3 |
 | routes/34.js | 10 |
 | routes/36打印成功.js | 2 |
 | routes/4.js | 2 |
-| routes/46.js | 15 |
+| routes/46.js | 13 |
 | routes/47.js | 23 |
 | routes/54.js | 1 |
 | routes/58.js | 4 |
 | routes/59.js | 1 |
 | routes/63开始测试.js | 2 |
-| routes/66.js | 8 |
+| routes/66.js | 7 |
 | routes/72.js | 16 |
 | routes/74.js | 1 |
-| routes/91.js | 41 |
+| routes/91.js | 40 |
 | routes/94.js | 2 |
 | routes/完成身份实名.js | 1 |
 | routes/整单作废.js | 1 |
 | routes/跟踪号码状态.js | 1 |
-| routes/退费审核流程.js | 3 |
+| routes/退费审核流程.js | 2 |
 | routes/配货异常.js | 2 |
 | routes/重新获取电子协议.js | 1 |
 
 ## L4 投影
 
-调用点 285 个，解析成功 285，形状 285 张（每张 = 根变量整个对象，别名保留），访问字段 1405 个；动态选择集 5 个（`${...}`，停降）。
+调用点 286 个，解析成功 286，形状 286 张（每张 = 根变量整个对象，别名保留），访问字段 1408 个；动态选择集 5 个（`${...}`，停降）。
 
 SDL 漂移字段 12 个（语料选了 schema 里没有的键，多为 Facet 键袋），示例：
 
@@ -185,7 +183,7 @@ SDL 漂移字段 12 个（语料选了 schema 里没有的键，多为 Facet 键
 
 ## 具名类型
 
-声明侧 3206 个槽里，具名类型分三类：业务类型（`[types] opaque`，按 `Record<string, any>`）0 处、JSDoc 类型串损坏 6 处、真正未声明 5 处。
+声明侧 3207 个槽里，具名类型分三类：业务类型（`[types] opaque`，按 `Record<string, any>`）0 处、JSDoc 类型串损坏 6 处、真正未声明 5 处。
 
 
 ### JSDoc 类型串损坏（需改注释）
@@ -195,7 +193,7 @@ SDL 漂移字段 12 个（语料选了 schema 里没有的键，多为 Facet 键
 - js/pay.js:157 payQuerySign ret:$ret 的 JSDoc 类型不是类型名（string, signInValid: string, signNumList: [{signNum: string,…）→ 记为 any，需改注释
 - js/pay.js:176 qrySignBySeq ret:$ret 的 JSDoc 类型不是类型名（string, signInValid: null, signNumList: [{signNum: string, s…）→ 记为 any，需改注释
 - js/pay.js:386 WXTSApplyUser ret:$ret 的 JSDoc 类型不是类型名（string, Value: string},{Key: string, Value: string},{Key: st…）→ 记为 any，需改注释
-- js/util.js:796 base64Encode ret:$ret 的 JSDoc 类型不是类型名（promise<string>…）→ 记为 any，需改注释
+- routes/42.js:439 buildMatchExtraInfo param:derivedSaleCodes 的 JSDoc 类型不是类型名（Set<string>…）→ 记为 any，需改注释
 
 ### 未声明类型（需 @typedef 或改注释）
 
@@ -259,7 +257,7 @@ SDL 漂移字段 12 个（语料选了 schema 里没有的键，多为 Facet 键
 | routes/175活体成功.js:92 | catch 未归一就读 .message → 抛字符串时恒 undefined；先 const err = e instanceof Error ? e : new Error(String(e)) |
 | routes/189.js:130 | catch 未归一就读 .message → 抛字符串时恒 undefined；先 const err = e instanceof Error ? e : new Error(String(e)) |
 | routes/205提交订单.js:32 | catch 未归一就读 .message → 抛字符串时恒 undefined；先 const err = e instanceof Error ? e : new Error(String(e)) |
-| routes/42.js:454 | catch 未归一就读 .message → 抛字符串时恒 undefined；先 const err = e instanceof Error ? e : new Error(String(e)) |
+| routes/42.js:465 | catch 未归一就读 .message → 抛字符串时恒 undefined；先 const err = e instanceof Error ? e : new Error(String(e)) |
 | routes/43.js:112 | catch 未归一就读 .message → 抛字符串时恒 undefined；先 const err = e instanceof Error ? e : new Error(String(e)) |
 | routes/531触客成功.js:207 | catch 未归一就读 .message → 抛字符串时恒 undefined；先 const err = e instanceof Error ? e : new Error(String(e)) |
 | routes/72.js:99 | catch 未归一就读 .message → 抛字符串时恒 undefined；先 const err = e instanceof Error ? e : new Error(String(e)) |
@@ -317,7 +315,7 @@ SDL 漂移字段 12 个（语料选了 schema 里没有的键，多为 Facet 键
 - routes/30.js:90 模板插值 ${e}：迁移到 Error 后输出从 "x" 变 "Error: x"，确认文案未被消费
 - routes/38质检预占.js:65 typeof e === "string" 守卫：迁移到 Error 后判定恒 false 或用例失效，必须改写
 - routes/42.js:97 typeof e === "string" 守卫：迁移到 Error 后判定恒 false 或用例失效，必须改写
-- routes/42.js:270 模板插值 ${e}：迁移到 Error 后输出从 "x" 变 "Error: x"，确认文案未被消费
+- routes/42.js:279 模板插值 ${e}：迁移到 Error 后输出从 "x" 变 "Error: x"，确认文案未被消费
 - routes/43.js:278 模板插值 ${e}：迁移到 Error 后输出从 "x" 变 "Error: x"，确认文案未被消费
 - routes/49.js:34 模板插值 ${e}：迁移到 Error 后输出从 "x" 变 "Error: x"，确认文案未被消费
 - routes/72.js:98 模板插值 ${e}：迁移到 Error 后输出从 "x" 变 "Error: x"，确认文案未被消费

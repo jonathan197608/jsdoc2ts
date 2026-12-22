@@ -4,7 +4,7 @@ use crate::report::{Problem, ProblemKind};
 use crate::slots::{FnReport, Slot, SlotKind, Source};
 use crate::ty::{classify_union, Ty, UnionClass};
 
-pub fn check(f: &FnReport, out: &mut Vec<Problem>) {
+pub fn check(f: &FnReport, imported: &std::collections::BTreeSet<String>, out: &mut Vec<Problem>) {
     if f.sentinel {
         out.push(Problem {
             kind: ProblemKind::SentinelIdiom,
@@ -17,6 +17,36 @@ pub fn check(f: &FnReport, out: &mut Vec<Problem>) {
                 fname(f)
             ),
         });
+    }
+
+    // 对外边界的契约：`export` 函数必须有完整 JSDoc。
+    // 文件可以因为 tsc 清不了零而保持 `.js`，但对外类型不能丢——否则消费方
+    // 拿到的全是 any，债务只是被挪到 `.ts` 侧，`strict` 等于白开。
+    //
+    // 只算**对外** export：被本项目其他文件 import 过的算内部 export/import，
+    // 两边都在本仓内、类型由本工具统一投影，不强制手写 JSDoc。
+    // `main` 是框架入口（apply 侧也按 exported 处理），契约由框架定，不在此列。
+    if f.exported && f.name != "main" && !imported.contains(&f.name) {
+        let gaps: Vec<String> = f
+            .slots
+            .iter()
+            .filter(|s| s.source == Source::Any)
+            .map(|s| format!("{}:{}", s.kind.as_str(), s.name))
+            .collect();
+        if !gaps.is_empty() {
+            out.push(Problem {
+                kind: ProblemKind::MissingExportDoc,
+                file: f.file.clone(),
+                line: f.line,
+                col: 0,
+                severity: Default::default(),
+                detail: format!(
+                    "{} 是 export 函数，但 {} 无 JSDoc 声明（逃逸文件必须给全对外契约）",
+                    fname(f),
+                    gaps.join("、")
+                ),
+            });
+        }
     }
 
     // 箭头函数不吃 TS7006：实参类型由调用点上下文给出，只有上下文也是 any 时才需要标注。

@@ -206,6 +206,7 @@ pub fn analyze(config_path: &Path) -> Result<Report, Box<dyn std::error::Error>>
     ] {
         typedef_names.insert(g.to_string());
     }
+    let mut imported: BTreeSet<String> = BTreeSet::new();
     for f in &files {
         let src = match std::fs::read_to_string(&f.abs) {
             Ok(s) => s,
@@ -222,6 +223,7 @@ pub fn analyze(config_path: &Path) -> Result<Report, Box<dyn std::error::Error>>
             }
         };
         let (mut got, errf) = slots::analyze_file(&f.rel, &src, &ctx);
+        imported.extend(slots::imported_names(&src, &f.rel));
         errf.merge_into(&mut err_stats, &mut err_fns, &mut err_findings, &f.rel);
         for d in jsdoc::scan(&src) {
             sm.typedefs += d.typedefs.len();
@@ -323,7 +325,7 @@ pub fn analyze(config_path: &Path) -> Result<Report, Box<dyn std::error::Error>>
                 slots::Source::Any => sm.slots_any += 1,
             }
         }
-        rules::check(f, &mut problems);
+        rules::check(f, &imported, &mut problems);
         for d in rules::debt_of(f) {
             debt.push(DebtRow {
                 file: d.file,

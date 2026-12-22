@@ -670,6 +670,44 @@ fn collect_decl_names(decl: &Declaration<'_>, names: &mut BTreeSet<String>) {
 }
 
 /// 入口：解析一个文件，产出该文件的函数与槽。
+/// 本文件从别处 import 进来的绑定名（`import {a, b as c}` 记 `a`、`b`）。
+///
+/// 用来划"内部 export"与"对外 export"：一个 export 只要被本项目任一文件 import 过，
+/// 它就是内部契约，双方都在本仓内、类型由本工具统一投影，不走对外边界的 JSDoc 强制；
+/// 没人 import 的 export（框架按目录扫描入口、宿主直接调用的那些）才是对外契约。
+pub fn imported_names(src: &str, rel: &str) -> BTreeSet<String> {
+    struct ImportScan {
+        out: BTreeSet<String>,
+    }
+    impl<'a> Visit<'a> for ImportScan {
+        fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+            for group in &it.specifiers {
+                for sp in group.iter() {
+                    match sp {
+                        ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                            self.out.insert(s.imported.name().as_str().to_string());
+                        }
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
+                            self.out.insert(s.local.name.as_str().to_string());
+                        }
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => {}
+                    }
+                }
+            }
+            walk::walk_import_declaration(self, it);
+        }
+    }
+
+    let alloc = Allocator::default();
+    let st = SourceType::from_path(std::path::Path::new(rel)).unwrap_or_default();
+    let ret = Parser::new(&alloc, src, st).parse();
+    let mut s = ImportScan {
+        out: BTreeSet::new(),
+    };
+    s.visit_program(&ret.program);
+    s.out
+}
+
 pub fn analyze_file(
     rel: &str,
     src: &str,
