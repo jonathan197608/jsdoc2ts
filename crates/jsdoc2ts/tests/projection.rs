@@ -31,6 +31,7 @@ fn shape_of_named(
         query: format!("`{query}`"),
         var_end: 0,
         has_annotation: false,
+        json_parse: false,
     };
     project::project_call(sc, &site, &mut rep);
     rep

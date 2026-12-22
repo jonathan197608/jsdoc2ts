@@ -55,6 +55,8 @@ pub struct Slot {
     pub name: String,
     pub ty: Ty,
     pub source: Source,
+    /// JSDoc 写了 `[x]`（可省略形参）：发成 `x?: T` 而不是 `x: T`
+    pub optional: bool,
     /// JSDoc 声明了但名字解析不了（Named 且无 @typedef）
     pub unresolved_name: bool,
     /// JSDoc 声明的是 `[types] opaque` 里的业务类型：原名留档，类型按 AnyObj 处理
@@ -400,6 +402,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     name: pname,
                     ty,
                     source,
+                    optional: docp.map(|d| d.optional).unwrap_or(false),
                     unresolved_name: unresolved,
                     opaque_name: None,
                     malformed_type: None,
@@ -413,6 +416,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     name: format!("...{}", pattern_name(&rest.rest.argument)),
                     ty: Ty::Array(Box::new(Ty::Unknown)),
                     source: Source::Any,
+                    optional: false,
                     unresolved_name: false,
                     opaque_name: None,
                     malformed_type: None,
@@ -495,6 +499,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
             name: "$ret".to_string(),
             ty: ret_ty,
             source: ret_src,
+            optional: false,
             unresolved_name: ret_unresolved,
             opaque_name: None,
             malformed_type: None,
@@ -681,4 +686,38 @@ pub fn analyze_file(
         }
     }
     (fns, crate::error::analyze_file(src, &ret.program))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_ctx<'a>(t: &'a BTreeSet<String>) -> Ctx<'a> {
+        Ctx {
+            transport_fns: t,
+            dsl_ctors: t,
+        }
+    }
+
+    /// R1：`@param {T} [x]` 是可省略形参，Slot 必须带上 optional（渲染成 `x?: T`）。
+    #[test]
+    fn optional_param_is_marked() {
+        let src = "/**\n * @param {string} [x]\n * @param {number} y\n */\nfunction f(x, y) {}\n";
+        let empty = BTreeSet::new();
+        let ctx = empty_ctx(&empty);
+        let (fns, _) = analyze_file("a.js", src, &ctx);
+        assert!(fns[0].slots[0].optional, "`[x]` 应标 optional");
+        assert!(!fns[0].slots[1].optional, "`y` 不是 optional");
+    }
+
+    /// R25：`{*}` / `{any}` 视为无声明（不是「作者显式写了 any」），来源必须是 Any（进债务）。
+    #[test]
+    fn star_param_is_not_a_declaration() {
+        let src = "/**\n * @param {*} x\n * @returns {any}\n */\nfunction f(x) {}\n";
+        let empty = BTreeSet::new();
+        let ctx = empty_ctx(&empty);
+        let (fns, _) = analyze_file("a.js", src, &ctx);
+        assert_eq!(fns[0].slots[0].source, Source::Any);
+        assert_eq!(fns[0].slots[1].source, Source::Any);
+    }
 }

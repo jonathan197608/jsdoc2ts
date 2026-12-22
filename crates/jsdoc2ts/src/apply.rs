@@ -140,10 +140,18 @@ pub fn render(
                 }
             }
             annotations += 1;
+            // R1：`@param {T} [x]` 的 `[x]` 是可省略形参，应发 `x?: T`。
+            // 此前只有宿主桩路径（`scan_host_stubs`）用了 optional，函数定义渲染漏了，
+            // 于是 `send531Msg(wxNum)` / `redisDel(keys)` 一族报 TS2345（`string|undefined` 传 `string`）。
+            let sep = if s.kind == SlotKind::Param && s.optional && !ty.contains("undefined") {
+                "?: "
+            } else {
+                ": "
+            };
             edits.push(Edit {
                 start: s.insert_at,
                 end: s.insert_at,
-                text: format!(": {ty}"),
+                text: format!("{sep}{ty}"),
             });
         }
     }
