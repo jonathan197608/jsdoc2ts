@@ -10,9 +10,13 @@
 - 投影侧机械修复（`apply`）：`check`/`apply` **恒**在投影阶段做 `null-guard` 与 `date-arith`，
   改写只写进 `out/ts`，**语料 JS 一字不动**。`--fix` 语义收窄为"把这些改写也写回语料"，默认关闭。
   `null-guard`：可空调用结果（按 Ret 槽判定）在同一函数作用域内从不判空却直接被 `x.y`/`x[k]`/`x()`
-  解引用时，声明语句后插 `if (x == null) throw`——null 走到解引用本来必抛 `TypeError`，改动只涉及
-  抛错点与消息；`date-arith`：`Date - Date` 两侧各补 `.getTime()`。语料实测 51 文件、43 条守卫 +
-  50 个操作数，`tsc --strict` **627 → 444**（TS18047 246→114、TS2362 29→5），lib 52 → 35。
+  解引用时，在绑定语句后插 `if (x == null) throw`——null 走到解引用本来必抛 `TypeError`，改动只涉及
+  抛错点与消息。两种绑定形态都收：`const x = await f()`，以及 `let x; try { x = await f() } catch {}`
+  （后者守卫落在整条 try 之后，否则会被自己的 catch 吞掉）。
+  另外修掉一处判定过宽：`a.b?.c` 的 `?.` 只容忍 `a.b`，之前把整条链的根 `a` 也算成"容忍 null"，
+  导致大量真解引用被漏掉。
+  语料实测 63 文件、63 条守卫 + 50 个操作数，`tsc --strict` **637 → 380**（TS18047 246→56、
+  TS2362 29→5），lib 52 → 34。
 - 修复清单 `out/FIXES.md`（与 `ts/` 同级，不进公仓）：逐条记 `文件 L行 变量 <- 被调者 → 动作`，
   便于对照语料行号审阅；`apply` 报告同时给出 `proj_fix={files, null_guard, date_arith}`。
 

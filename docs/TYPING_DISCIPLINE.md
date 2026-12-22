@@ -381,7 +381,7 @@ enum Ty {
 
 | 规则 | 触发条件 | 改写 | 等价性 |
 |---|---|---|---|
-| `null-guard` | `const x = await f(...)`，`f` 的 Ret 槽含空值臂（`\| null` 之类）；同名在**同一函数作用域**内既无 `!x` / `x == null` / `x?.` / `x ?` / `x ??`，又确实被 `x.y` / `x[k]` / `x()` 解引用 | 声明语句后插 `if (x == null) throw new Error("[f] x 返回空")` | null 走到解引用本来必抛 `TypeError`，异常沿同一条链上抛，改动只涉及抛错点与消息 |
+| `null-guard` | 可空调用结果的绑定（`const x = await f(...)`，或 `let x; try { x = await f() } catch {}`），`f` 的 Ret 槽含空值臂（`\| null` 之类）；同名在**同一函数作用域**内既无 `!x` / `x == null` / `x?.` / `x ?` / `x ??`，又确实被 `x.y` / `x[k]` / `x()` 解引用 | 绑定语句后插 `if (x == null) throw new Error("[f] x 返回空")`；`let x; try` 形态的落点是**整条 try 之后** | null 走到解引用本来必抛 `TypeError`，异常沿同一条链上抛，改动只涉及抛错点与消息 |
 | `date-arith` | `-` 两侧都是 `Date`（`new Date(...)`，或作用域内可证为 `Date` 的绑定） | 两侧各补 `.getTime()` | `Date.prototype.valueOf` 返回 `[[DateValue]]`，与 `getTime()` 逐位相同 |
 
 三条刻意的保守，宁可不修也不改语义：
@@ -389,6 +389,8 @@ enum Ty {
 1. 作用域内出现任何"容忍 null"的写法就整条跳过——`x?.a` 说明作者接受 null，插守卫会把原本能吞掉的路径变成抛错。
 2. 只对"真的被解引用"的绑定插守卫，否则 null 本来不会抛。
 3. 数组不套键位交叉类型（R34 的 `T & Record<string, any>` 只给非数组、非 `{}`）。
+
+一处判定精度要求：`a.b?.c` 的 `?.` 只容忍 `a.b`，**不**容忍 `a`（取 `a.b` 这一步仍要求 `a` 非空）。把整条链的根都当容忍会漏掉大量真解引用——这一处修正在语料上额外拿到 42 条。
 
 **可追踪**：`apply` 报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`（与 `ts/` 同级，不进公仓），可直接对照语料行号审阅。`--fix` 仍保留，含义是"把这些改写**也**写回语料 JS"，默认关闭。
 

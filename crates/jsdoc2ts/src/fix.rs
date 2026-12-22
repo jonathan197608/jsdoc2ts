@@ -57,7 +57,7 @@ struct FixScan {
     operands: Vec<u32>,
 }
 
-impl FixScan {
+impl<'a> FixScan {
     fn scope(&self) -> u32 {
         *self.stack.last().unwrap_or(&0)
     }
@@ -70,6 +70,50 @@ impl FixScan {
         if let Expression::Identifier(id) = e {
             let key = (self.scope(), id.name.as_str().to_string());
             set(self).insert(key);
+        }
+    }
+
+    /// `let x; try { x = await f(...) } catch (...)` —— 声明与 try 配对。
+    ///
+    /// 语料里 12 处，且 `let x;` 与 `try {` 之间常夹一行 `debug(...)`，所以不要求严格相邻，
+    /// 只在后继 3 条语句内找 try。守卫的落点是整条 `try` 语句之后：插在 try 内会被自己的
+    /// catch 吞掉，改变行为。
+    fn scan_let_try(&mut self, stmts: &[Statement<'a>]) {
+        for (i, st) in stmts.iter().enumerate() {
+            let Statement::VariableDeclaration(vd) = st else {
+                continue;
+            };
+            let Some(ts) = stmts[i + 1..].iter().take(3).find_map(|s| match s {
+                Statement::TryStatement(t) => Some(t),
+                _ => None,
+            }) else {
+                continue;
+            };
+            for d in &vd.declarations {
+                if d.init.is_some() {
+                    continue;
+                }
+                let Some(id) = d.id.get_binding_identifier() else {
+                    continue;
+                };
+                let name = id.name.as_str().to_string();
+                let callee = {
+                    let mut probe = AwaitAssignProbe {
+                        name: &name,
+                        callee: None,
+                    };
+                    probe.visit_block_statement(&ts.block);
+                    probe.callee
+                };
+                if let Some(callee) = callee {
+                    self.cands.push(Cand {
+                        scope: self.scope(),
+                        name,
+                        callee,
+                        stmt_end: ts.span.end,
+                    });
+                }
+            }
         }
     }
 }
@@ -102,6 +146,30 @@ fn is_new_date(e: &Expression<'_>) -> bool {
     }
 }
 
+/// 在 try 块里找 `name = await f(...)`，取出被调者名。
+///
+/// 对应语料的第二种形态：`let x; try { x = await golang(...) } catch (e) { x = {...} }`。
+/// 守卫只能插在**整个 try-catch 之后**——插在 try 内会被自己的 catch 吞掉，改变行为。
+struct AwaitAssignProbe<'n> {
+    name: &'n str,
+    callee: Option<String>,
+}
+
+impl<'a> Visit<'a> for AwaitAssignProbe<'_> {
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &it.left {
+            if id.name == self.name {
+                if let Some(c) = call_of(&it.right) {
+                    if let Some(callee) = callee_name(c) {
+                        self.callee = Some(callee.to_string());
+                    }
+                }
+            }
+        }
+        walk::walk_assignment_expression(self, it);
+    }
+}
+
 impl<'a> Visit<'a> for FixScan {
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         self.stack.push(it.span.start);
@@ -113,6 +181,16 @@ impl<'a> Visit<'a> for FixScan {
         self.stack.push(it.span.start);
         walk::walk_arrow_function_expression(self, it);
         self.stack.pop();
+    }
+
+    fn visit_block_statement(&mut self, it: &BlockStatement<'a>) {
+        self.scan_let_try(&it.body);
+        walk::walk_block_statement(self, it);
+    }
+
+    fn visit_function_body(&mut self, it: &FunctionBody<'a>) {
+        self.scan_let_try(&it.statements);
+        walk::walk_function_body(self, it);
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
@@ -142,15 +220,16 @@ impl<'a> Visit<'a> for FixScan {
     }
 
     fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
-        let mut root = it.object();
-        while let Some(m) = root.as_member_expression() {
-            root = m.object();
-        }
         if it.optional() {
-            // `x?.y`：整条链都容忍 null
-            self.mark_ident(root, |s| &mut s.tolerant);
+            // `x?.y`：只容忍 `?.` 的**直接左值**。`a.b?.c` 里 `?.` 保护的是 `a.b`，
+            // 取 `a.b` 这一步仍要求 `a` 非空——把整条链的根都标成 tolerant 会漏掉真解引用。
+            self.mark_ident(it.object(), |s| &mut s.tolerant);
         } else {
-            // `x.y` / `x[k]`：null 到这里必抛
+            // `x.y` / `x[k]`：null 到根这里必抛
+            let mut root = it.object();
+            while let Some(m) = root.as_member_expression() {
+                root = m.object();
+            }
             self.mark_ident(root, |s| &mut s.deref);
         }
         walk::walk_member_expression(self, it);
