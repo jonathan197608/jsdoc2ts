@@ -170,7 +170,26 @@
 
 **连带收益**：`@callback` 被识别后，回调形参有了真实签名，`tsc.errors` 333 → **299**（-34），`gen.record_any` 923 → 918；baseline 已按此重设（`up=0 down=0 ok`）。
 
-**TS2345（86）已归因**：绝大多数是"可选字段直接当必填实参"（`includes(x)`、`parseInt(x)`），运行时不抛，属真实契约不匹配。按 R31「声明覆盖证据 → 按声明」，它不构成放宽被调契约的理由：处置分两半——工具侧把证据判准（R39/R11，本轮已做），声明侧按 `jsdoc_mismatch` 补可空（纯 JSDoc 修改）。
+**TS2345 归因基线修正（2026-12-23，批 2 开工第一步）**
+
+上一条按 `TS2345=86` 归因，读的是 `out/errors.txt` —— 而那个文件是 12-22 22:44 手工重定向留下的残留，比代码旧两天。按它分簇会把**早已消失的错误**当成待办：其中最大的一簇 31 条 `Argument of type '(item: any) => void' is not assignable to parameter of type '{ "function(numberCard": Record<string, any>; }'`，是 0.2.1 之前 `function(numberCard:NumberCard,phoneType:String)` 这种 Closure 回调被当成对象字面量的产物，签名解析修好后已经不存在。
+
+因此 `tools/debt.ps1` 现在**每次统计都把 tsc 输出覆盖写回 `out/errors.txt`**，并把错误码 Top4 打进 `tsc.errors` 的 Detail 列，避免再次对着旧快照归因。
+
+按同一次输出重算的真实分布（299 条）：
+
+| 错误码 | 条数 | 主因方向 |
+| --- | --- | --- |
+| TS2345 | 56 | 实参形状/可空性与形参契约不匹配（13 条 `Order & Record<string, any>`、11 条 `string`、10 条 `any[]`） |
+| TS2339 | 47 | 形状回供缺口（`length` 9、`value` 8、`id` 7） |
+| TS2322 | 33 | 赋值两侧形状不兼容 |
+| TS2739 | 22 | 缺属性（多为 `{}` 逐步填充的对象） |
+| TS7053 | 20 | 动态键落在封闭形状上（R34 只覆盖了形参，局部/字段未覆盖） |
+| TS18047/48 | 26 | 可空未收窄 |
+| TS2304 | 11 | 语料未定义变量（见下） |
+| 其余 | 84 | TS2740/TS2551/TS7005/TS2362/TS2365/TS2554 等 |
+
+**TS2304 的 11 条不是工具缺口，是语料缺陷**：`create_patch.js:168` 在 `bindGzSession(code, gzSessionId, staffCode)` 里引用作用域外不存在的 `order`（5 条）、`routes/119.js:158` 等三处把撤单失败日志里的 `resp.reason` 写成 `ctord_cancel.reason`（3 条）、`routes/23.js`/`84.js` 残留旧全局 `util`（2 条）、`routes/23.js:290` 又是 `order`（1 条）。全部记入 `dev/out/CORPUS_BACKLOG.md` 的 C3–C5，属逻辑改动，按约定另行出方案，不随类型整改提交。它们正是"补齐类型后暴露隐藏 Bug"这个目标的产出形态。
 
 **产物与追踪**：`transpile` 的报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--write-back` 语义为"同时写回语料"，默认关闭。机械修复是流水线的一步，不单独暴露子命令。
 
