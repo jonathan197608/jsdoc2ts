@@ -177,7 +177,7 @@ fn is_payload(t: &Ty) -> bool {
     )
 }
 
-fn opt_of(t: &Ty) -> Ty {
+pub fn opt_of(t: &Ty) -> Ty {
     match t {
         Ty::Opt(inner) => Ty::Opt(inner.clone()),
         other => Ty::Opt(Box::new(other.clone())),

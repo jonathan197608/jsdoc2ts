@@ -116,6 +116,78 @@ impl FnReport {
     }
 }
 
+/// R1/R3：一个函数的名字环境 + 文件级 `@typedef` 表。
+///
+/// 路径槽（`root.seg[].seg`）要能解析，必须先知道 `root` 是什么：形参的类型来自 JSDoc
+/// 声明（R25 契约），局部绑定来自初始化式证据。两者都**单向写入、按出现顺序生效**，
+/// 不做不动点回填（回填是批 3 的调用流，不在这里）。
+pub struct Scope<'a> {
+    vars: BTreeMap<String, Ty>,
+    typedefs: &'a BTreeMap<String, Ty>,
+}
+
+static EMPTY_TYPEDEFS: BTreeMap<String, Ty> = BTreeMap::new();
+
+impl<'a> Scope<'a> {
+    pub fn new(typedefs: &'a BTreeMap<String, Ty>) -> Self {
+        Scope {
+            vars: BTreeMap::new(),
+            typedefs,
+        }
+    }
+
+    fn empty() -> Scope<'a> {
+        Scope {
+            vars: BTreeMap::new(),
+            typedefs: &EMPTY_TYPEDEFS,
+        }
+    }
+
+    pub fn set(&mut self, name: &str, ty: Ty) {
+        self.vars.insert(name.to_string(), ty);
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Ty> {
+        self.vars.get(name)
+    }
+
+    /// R3：按路径取字段。`?.` 的可空化在调用点补，普通访问不补。
+    /// `@property {string|undefined} x` 解析成字段名 `[x]`，取用时即带 `Opt`。
+    pub fn field(&self, ty: &Ty, prop: &str) -> Ty {
+        self.field_at(ty, prop, 0)
+    }
+
+    fn field_at(&self, ty: &Ty, prop: &str, depth: u8) -> Ty {
+        if depth > 4 {
+            return Ty::Unknown;
+        }
+        match ty {
+            Ty::Obj(fields) => {
+                let opt_key = format!("[{prop}]");
+                for (k, v) in fields {
+                    if k == prop {
+                        return v.clone();
+                    }
+                    if *k == opt_key {
+                        return ty::opt_of(v);
+                    }
+                }
+                Ty::Unknown
+            }
+            Ty::Partial(t) => match self.field_at(t, prop, depth + 1) {
+                Ty::Unknown => Ty::Unknown,
+                other => ty::opt_of(&other),
+            },
+            Ty::Named(n) => match self.typedefs.get(n.as_str()) {
+                Some(t) => self.field_at(t, prop, depth + 1),
+                None => Ty::Unknown,
+            },
+            Ty::Opt(t) => self.field_at(t, prop, depth + 1),
+            _ => Ty::Unknown,
+        }
+    }
+}
+
 /// 上下文：来自配置的词汇。
 pub struct Ctx<'a> {
     pub transport_fns: &'a BTreeSet<String>,
@@ -123,8 +195,13 @@ pub struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    /// L1：表达式 → Ty。推不出就 ⊥，不猜。
+    /// 无环境的定型：只看表达式自身（哨兵判定、默认值、字面量）。
     pub fn type_of(&self, e: &Expression<'_>) -> Ty {
+        self.type_of_in(&Scope::empty(), e)
+    }
+
+    /// L1：表达式 → Ty。推不出就 ⊥，不猜。
+    pub fn type_of_in(&self, scope: &Scope<'_>, e: &Expression<'_>) -> Ty {
         match e {
             Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => Ty::Str,
             Expression::NumericLiteral(_) | Expression::BigIntLiteral(_) => Ty::Num,
@@ -133,6 +210,19 @@ impl<'a> Ctx<'a> {
             Expression::Identifier(id) => match id.name.as_str() {
                 "undefined" => Ty::Undefined,
                 "NaN" | "Infinity" => Ty::Num,
+                _ => scope.get(id.name.as_str()).cloned().unwrap_or(Ty::Unknown),
+            },
+            // R3：成员路径 `root.seg`。字段只能沿已定型的根往下走；
+            // `?.` 把结果标可空（R11），普通访问不加——可空性不外推。
+            Expression::StaticMemberExpression(m) => self.static_member(scope, m),
+            Expression::ComputedMemberExpression(c) => self.computed_member(scope, c),
+            // R11：可选链整体是 `ChainExpression`，`?.` 的信息在内部节点上
+            Expression::ChainExpression(c) => match &c.expression {
+                ChainElement::StaticMemberExpression(m) => self.static_member(scope, m),
+                ChainElement::ComputedMemberExpression(m) => self.computed_member(scope, m),
+                ChainElement::CallExpression(call) => {
+                    self.type_of_call_call(call).unwrap_or(Ty::Unknown)
+                }
                 _ => Ty::Unknown,
             },
             Expression::ArrayExpression(arr) => {
@@ -142,7 +232,7 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     if let Some(expr) = el.as_expression() {
-                        tys.push(self.type_of(expr));
+                        tys.push(self.type_of_in(scope, expr));
                     }
                 }
                 Ty::Array(Box::new(ty::join_all(tys)))
@@ -159,19 +249,20 @@ impl<'a> Ctx<'a> {
                             PropertyKey::NumericLiteral(n) => n.value.to_string(),
                             _ => "?".to_string(),
                         };
-                        fields.push((key, self.type_of(&op.value)));
+                        fields.push((key, self.type_of_in(scope, &op.value)));
                     }
                 }
                 Ty::Obj(fields)
             }
             Expression::AwaitExpression(a) => self.type_of_call(&a.argument).unwrap_or(Ty::Unknown),
             Expression::CallExpression(c) => self.type_of_call_call(c).unwrap_or(Ty::Unknown),
-            Expression::ConditionalExpression(c) => {
-                ty::join(&self.type_of(&c.consequent), &self.type_of(&c.alternate))
-            }
+            Expression::ConditionalExpression(c) => ty::join(
+                &self.type_of_in(scope, &c.consequent),
+                &self.type_of_in(scope, &c.alternate),
+            ),
             Expression::LogicalExpression(l) => {
-                let left = self.type_of(&l.left);
-                let right = self.type_of(&l.right);
+                let left = self.type_of_in(scope, &l.left);
+                let right = self.type_of_in(scope, &l.right);
                 match l.operator {
                     LogicalOperator::Or => {
                         // R19′：`x || false` 的真实类型是 payload | false，
@@ -209,8 +300,8 @@ impl<'a> Ctx<'a> {
                 | BinaryOperator::In
                 | BinaryOperator::Instanceof => Ty::Bool,
                 BinaryOperator::Addition => {
-                    let l = self.type_of(&b.left);
-                    let r = self.type_of(&b.right);
+                    let l = self.type_of_in(scope, &b.left);
+                    let r = self.type_of_in(scope, &b.right);
                     if l == Ty::Str || r == Ty::Str {
                         Ty::Str
                     } else if l == Ty::Num || r == Ty::Num {
@@ -241,15 +332,36 @@ impl<'a> Ctx<'a> {
                 }
                 Ty::Unknown
             }
-            Expression::ParenthesizedExpression(p) => self.type_of(&p.expression),
+            Expression::ParenthesizedExpression(p) => self.type_of_in(scope, &p.expression),
             Expression::SequenceExpression(s) => s
                 .expressions
                 .last()
-                .map(|e| self.type_of(e))
+                .map(|e| self.type_of_in(scope, e))
                 .unwrap_or(Ty::Unknown),
             Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => {
                 Ty::Fn(Vec::new(), Box::new(Ty::Unknown))
             }
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// R3/R11：`root.seg`。`?.` 包可空，普通访问不加。
+    fn static_member(&self, scope: &Scope<'_>, m: &StaticMemberExpression<'_>) -> Ty {
+        let obj = self.type_of_in(scope, &m.object);
+        let base = scope.field(&obj, m.property.name.as_str());
+        if m.optional {
+            ty::opt_of(&base)
+        } else {
+            base
+        }
+    }
+
+    /// R3：`root[expr]`。只有下标是数值且容器是数组时才取元素，其余不猜。
+    fn computed_member(&self, scope: &Scope<'_>, c: &ComputedMemberExpression<'_>) -> Ty {
+        let obj = self.type_of_in(scope, &c.object);
+        let key = self.type_of_in(scope, &c.expression);
+        match (strip_opt(&obj), key) {
+            (Ty::Array(t), Ty::Num) => (**t).clone(),
             _ => Ty::Unknown,
         }
     }
@@ -288,24 +400,42 @@ impl<'a> Ctx<'a> {
 }
 
 /// 收集一个函数体内的 return 表达式类型（不下降进嵌套函数）。
+///
+/// 带 `Scope`：`return resp.data.list` 这类路径要先解出 `resp` 是什么（R3），
+/// `const x = ...; return x` 也靠它把局部绑定记进环境（R1 Local 槽的最小形态）。
 struct ReturnCollector<'c, 'a> {
     ctx: &'c Ctx<'a>,
     out: Vec<Ty>,
     sentinel: bool,
     /// 存在 `return {}` 这类空字面量早退（与全形状 return 并存时需要 Partial 化）。
     empty_obj: bool,
+    /// R39：`return null` / `return undefined` 只作可空信号，不进证据列表。
+    nullable: bool,
+    scope: Scope<'a>,
 }
 
 impl<'c, 'a> Visit<'a> for ReturnCollector<'c, 'a> {
     fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
     fn visit_arrow_function_expression(&mut self, _it: &ArrowFunctionExpression<'a>) {}
 
+    /// R1 Local 槽：`const x = <expr>` 把 x 记进环境，供后续 `return x` / `x.f` 使用。
+    /// 单向、按出现顺序生效；推不出（⊥）就不记，不留 any。`null`/`undefined` 也不记（R39）。
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, it.init.as_ref()) {
+            let t = self.ctx.type_of_in(&self.scope, init);
+            if t.is_resolved() && !matches!(t, Ty::Null | Ty::Undefined) {
+                self.scope.set(id.name.as_str(), t);
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
         if let Some(arg) = &it.argument {
-            if matches!(arg, Expression::ObjectExpression(o) if o.properties.is_empty()) {
+            if is_empty_shape(arg) {
                 self.empty_obj = true;
             }
-            let t = self.ctx.type_of(arg);
+            let t = self.ctx.type_of_in(&self.scope, arg);
             // R19′ 触发器：`x || false` / `cond ? p : false`
             if t == Ty::Bool
                 && matches!(
@@ -315,7 +445,13 @@ impl<'c, 'a> Visit<'a> for ReturnCollector<'c, 'a> {
             {
                 self.sentinel = true;
             }
-            self.out.push(t);
+            // R39：null/undefined 不入证据列表。`return null` 独占时槽保持 ⊥（→ R30′ 显式 any），
+            // 与其它证据并存时由可空标记包 `Opt`，不把 `null` 渲染成类型。
+            if matches!(t, Ty::Null | Ty::Undefined) {
+                self.nullable = true;
+            } else {
+                self.out.push(t);
+            }
         }
         walk::walk_return_statement(self, it);
     }
@@ -400,6 +536,8 @@ struct FnCollector<'c, 'a> {
     docs: &'c [JsDoc],
     ctx: &'c Ctx<'a>,
     arity: &'c BTreeMap<String, usize>,
+    /// 文件级 `@typedef` 表（R3 路径解析的字段来源）
+    typedefs: &'c BTreeMap<String, Ty>,
     out: Vec<FnReport>,
 }
 
@@ -419,6 +557,8 @@ impl<'c, 'a> FnCollector<'c, 'a> {
         let doc = jsdoc::nearest_before(self.docs, self.src, span.start).map(|i| &self.docs[i]);
 
         let mut slots = Vec::new();
+        // R1/R3：名字环境。形参类型先注入（契约在前），局部绑定由 return 收集器按顺序补。
+        let mut scope = Scope::new(self.typedefs);
 
         // R34：本函数体内被 `x[expr]` 动态索引的形参 → 渲染时打开键位
         let mut indexed: BTreeSet<String> = BTreeSet::new();
@@ -506,6 +646,13 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     insert_at: ins,
                     insert_before: false,
                 });
+                // R1：只有单个绑定名的形参会进名字环境（解构名 `{a,b}` 不是可引用标识符）。
+                if matches!(&p.pattern, BindingPattern::BindingIdentifier(_)) {
+                    let t = slots.last().map(|s| s.ty.clone()).unwrap_or(Ty::Unknown);
+                    if t.is_resolved() {
+                        scope.set(&pname, t);
+                    }
+                }
             }
             if let Some(rest) = &ps.rest {
                 slots.push(Slot {
@@ -531,12 +678,15 @@ impl<'c, 'a> FnCollector<'c, 'a> {
         let mut ret_tys = Vec::new();
         let mut sentinel = false;
         let mut empty_obj_ret = false;
+        let mut ret_null = false;
         if block.is_some() || expr.is_some() {
             let mut rc = ReturnCollector {
                 ctx: self.ctx,
                 out: Vec::new(),
                 sentinel: false,
                 empty_obj: false,
+                nullable: false,
+                scope,
             };
             if let Some(b) = block {
                 for s in b.statements.iter() {
@@ -544,10 +694,18 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                 }
             }
             if let Some(e) = expr {
-                rc.out.push(self.ctx.type_of(e));
+                // R3：箭头函数的表达式体同样带环境
+                let t = self.ctx.type_of_in(&rc.scope, e);
+                // R39：表达式体也可能直接是 `null`（`() => null`）
+                if matches!(t, Ty::Null | Ty::Undefined) {
+                    rc.nullable = true;
+                } else {
+                    rc.out.push(t);
+                }
             }
             ret_tys = rc.out;
             empty_obj_ret = rc.empty_obj;
+            ret_null = rc.nullable;
 
             let mut ss = SentinelScan {
                 ctx: self.ctx,
@@ -569,10 +727,9 @@ impl<'c, 'a> FnCollector<'c, 'a> {
             Some(d) if d.returns_typed => Some(d.returns.clone().unwrap_or(Ty::Unknown)),
             _ => None,
         };
-        // R39：`return null` / `return undefined` 只作可空信号；能否落进类型仍由格（R16）决定。
-        let ret_nullable = ret_tys
-            .iter()
-            .any(|t| matches!(t, Ty::Null | Ty::Undefined));
+        // R39：`return null` / `return undefined` 只作可空信号（已从证据里剔除），
+        // 存不存在类型仍由格（R16）决定：证据非空才包 `Opt`，只有 null 就落 ⊥ → R30′ 显式 any。
+        let ret_nullable = ret_null;
         let ret_evidence = ret_tys.clone();
         let (ret_ty, ret_src, ret_unresolved) = match &ret_declared {
             Some(t) => {
@@ -585,10 +742,14 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                 // 的来源）。可空侧被 ⊥ 收窄，是"把不知道写成确定"，必须退回 `any`。
                 let has_unknown = ret_tys.iter().any(|t| t.is_unknown());
                 let mut joined = ty::join_all(ret_tys.clone());
-                // 早退 `return {}` 与全形状 return 并存：发 Partial，否则调用方拿到的是
-                // 一份自己另一条分支都不满足的类型（TS2740）。
-                if empty_obj_ret && matches!(&joined, Ty::Obj(f) if !f.is_empty()) {
-                    joined = Ty::Partial(Box::new(joined));
+                // 早退空形状（`return {}` / `return [{}, {}]`）与全形状 return 并存：发 Partial，
+                // 否则工具拿自己另一条分支的证据去驳自己（TS2741/TS2740）。
+                if empty_obj_ret {
+                    joined = soften_by_empty_ret(joined);
+                }
+                // R39：有 null/undefined 分支而主体有型 → 包一层可空（`T | null`）
+                if ret_nullable && joined.is_resolved() {
+                    joined = ty::opt_of(&joined);
                 }
                 if has_unknown && joined.nullable() {
                     (Ty::Unknown, Source::Any, false)
@@ -633,6 +794,46 @@ impl<'c, 'a> FnCollector<'c, 'a> {
             type_params: doc.map(|d| d.type_params.clone()).unwrap_or_default(),
             params_at: params.map(|p| p.span.start).unwrap_or(0),
         });
+    }
+}
+
+/// 剥掉所有 `Opt` 层：`?.` 与 `| null` 已并进可空层，取元素时要看底类型。
+fn strip_opt(t: &Ty) -> &Ty {
+    match t {
+        Ty::Opt(inner) => strip_opt(inner),
+        other => other,
+    }
+}
+
+/// 早退用的空形状：`return {}` 与 `return [{}, {}]`。
+///
+/// 这类 return 是"这条分支什么都没给"的证据，与全形状 return 并存时不能把形状判成必填，
+/// 否则工具拿自己另一条分支的证据去驳自己（TS2741/TS2740）。
+fn is_empty_shape(e: &Expression<'_>) -> bool {
+    match e {
+        Expression::ObjectExpression(o) => o.properties.is_empty(),
+        Expression::ArrayExpression(a) => {
+            !a.elements.is_empty()
+                && a.elements.iter().all(|el| {
+                    matches!(
+                        el.as_expression(),
+                        Some(Expression::ObjectExpression(o)) if o.properties.is_empty()
+                    )
+                })
+        }
+        _ => false,
+    }
+}
+
+/// 早退空形状对结果的影响：`Obj` → `Partial<Obj>`，`Array<Obj>` → `Array<Partial<Obj>>`。
+fn soften_by_empty_ret(t: Ty) -> Ty {
+    match &t {
+        Ty::Obj(f) if !f.is_empty() => Ty::Partial(Box::new(t.clone())),
+        Ty::Array(inner) => match inner.as_ref() {
+            Ty::Obj(f) if !f.is_empty() => Ty::Array(Box::new(Ty::Partial(inner.clone()))),
+            _ => t.clone(),
+        },
+        _ => t.clone(),
     }
 }
 
@@ -807,6 +1008,14 @@ pub fn analyze_file(
         .flat_map(|d| d.typedefs.keys().cloned())
         .collect();
 
+    // R3：文件级 typedef 表（跨块合并，后定义覆盖先定义）。路径解析用它把 `Named` 落到字段。
+    let mut typedefs: BTreeMap<String, Ty> = BTreeMap::new();
+    for d in &docs {
+        for (k, v) in &d.typedefs {
+            typedefs.insert(k.clone(), v.clone());
+        }
+    }
+
     let mut en = ExportNames {
         names: BTreeSet::new(),
     };
@@ -822,6 +1031,7 @@ pub fn analyze_file(
         docs: &docs,
         ctx,
         arity: &ar.out,
+        typedefs: &typedefs,
         out: Vec::new(),
     };
     c.visit_program(&ret.program);
@@ -877,5 +1087,85 @@ mod tests {
         let (fns, _) = analyze_file("a.js", src, &ctx);
         assert_eq!(fns[0].slots[0].source, Source::Any);
         assert_eq!(fns[0].slots[1].source, Source::Any);
+    }
+
+    fn analyze_one(src: &str) -> Vec<Slot> {
+        let empty = BTreeSet::new();
+        let ctx = empty_ctx(&empty);
+        let (fns, _) = analyze_file("a.js", src, &ctx);
+        fns[0].slots.clone()
+    }
+
+    /// R5：声明与证据分字段。声明（JSDoc）不参与 join，但 `declared` 必须留原值，
+    /// 证据（默认值）另存，出账才能判「声明是否覆盖证据」。
+    #[test]
+    fn declared_and_evidence_are_separate() {
+        let src = "/**\n * @param {string} [x]\n */\nfunction f(x = 1) {}\n";
+        let slots = analyze_one(src);
+        let s = &slots[0];
+        assert_eq!(s.declared, Some(Ty::Str), "声明应原样留档");
+        assert_eq!(s.evidence, vec![Ty::Num], "默认值是证据，不是声明");
+        assert_eq!(s.ty, Ty::Str, "R31：声明覆盖证据，结果按声明");
+        assert_eq!(s.source, Source::Jsdoc);
+    }
+
+    /// R3：路径槽 `o.f` 沿 `@typedef` 落到字段类型，而不是 ⊥。
+    #[test]
+    fn path_slot_resolves_typedef_field() {
+        let src = concat!(
+            "/**\n * @typedef {Object} T\n * @property {string} f\n */\n",
+            "/**\n * @param {T} o\n */\nfunction g(o) { return o.f; }\n"
+        );
+        let slots = analyze_one(src);
+        let ret = slots.iter().find(|s| s.kind == SlotKind::Ret).unwrap();
+        assert_eq!(ret.ty, Ty::Str, "`o.f` 应是 string");
+        assert_eq!(ret.source, Source::Inferred);
+    }
+
+    /// R11/R39：`o?.f` 把结果标可空，但不发明类型。
+    #[test]
+    fn optional_chain_marks_nullable() {
+        let src = concat!(
+            "/**\n * @typedef {Object} T\n * @property {string} f\n */\n",
+            "/**\n * @param {T} o\n */\nfunction g(o) { return o?.f; }\n"
+        );
+        let slots = analyze_one(src);
+        let ret = slots.iter().find(|s| s.kind == SlotKind::Ret).unwrap();
+        assert_eq!(ret.ty, Ty::Opt(Box::new(Ty::Str)), "`?.` 应包一层可空");
+    }
+
+    /// R39：`return null` 只作可空信号。与有型分支并存 → `T | null`；
+    /// 只有 null → 槽保持 ⊥ 交 R30′（显式 any），绝不把 `null` 当类型发出去。
+    #[test]
+    fn null_return_is_nullable_signal_not_type() {
+        let mixed = "function f(c) { if (c) return \"x\"; return null; }\n";
+        let slots = analyze_one(mixed);
+        let ret = slots.iter().find(|s| s.kind == SlotKind::Ret).unwrap();
+        assert_eq!(ret.ty, Ty::Opt(Box::new(Ty::Str)));
+        assert!(ret.nullable);
+        assert!(ret.evidence.iter().all(|t| !matches!(t, Ty::Null)));
+
+        let only_null = "function f() { return null; }\n";
+        let slots = analyze_one(only_null);
+        let ret = slots.iter().find(|s| s.kind == SlotKind::Ret).unwrap();
+        assert!(ret.nullable);
+        assert_eq!(ret.source, Source::Any, "只有 null 证据 → ⊥ → 显式 any");
+        assert_ne!(ret.ty, Ty::Null, "`null` 不能成为类型");
+    }
+
+    /// 早退空形状：`return [{}, {}]` 与全形状并存时，数组元素要 Partial 化，
+    /// 否则工具拿自己另一条分支的证据驳自己（TS2741）。
+    #[test]
+    fn empty_array_element_softens_shape() {
+        let src = "function f(c) { if (!c) return [{}, {}]; return [{ a: 1 }]; }\n";
+        let slots = analyze_one(src);
+        let ret = slots.iter().find(|s| s.kind == SlotKind::Ret).unwrap();
+        assert_eq!(
+            ret.ty,
+            Ty::Array(Box::new(Ty::Partial(Box::new(Ty::Obj(vec![(
+                "[a]".to_string(),
+                Ty::Num
+            )])))))
+        );
     }
 }

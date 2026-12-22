@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **R5 声明与证据分离**：`Slot` 增 `declared`（JSDoc 契约，不参与 join）/ `evidence`（代码证据）/ `nullable`（R39 可空标记）。`ty` 由声明优先、证据兜底求解。
+- **R3 路径槽**：新增名字环境 `Scope`（形参类型 + `const` 绑定的单向注入）与文件级 `@typedef` 字段表；`o.f`、`o?.f`、`arr[i]` 能落到字段与元素类型，`ChainExpression` 单独解包。同时建出 `SlotKind::Field` / `SlotKind::Local` 枚举位（R1）。
+- **R39 null 只作可空信号**：`return null` / `return undefined` 不再进证据列表，只置 `nullable`；与有型分支并存时包 `Opt`，独占时落 ⊥ 交 R30′ 显式 `any`。
+- 早退空形状 `return [{}, {}]` 与全形状 return 并存时，`Array<Obj>` → `Array<Partial<Obj>>`（此前只认顶层 `return {}`）。
+
 ### Changed
 
 - `null-guard` 判定收细三处，语料实测全量 tsc **380 → 344**（守卫 63 → 90 条），

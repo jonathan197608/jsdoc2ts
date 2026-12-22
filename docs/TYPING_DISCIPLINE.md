@@ -68,17 +68,17 @@ tsc 清不了零的文件保持 `.js`（`.js + allowJs:true + checkJs:false`）�
 
 | 编号 | 规则 | 旧 | 新 | 代码证据 / 缺口 |
 |---|---|---|---|---|
-| R1 | 四类槽 + `Thrown` | ✅ | 🔶 | `SlotKind` 仅 `Param`/`Ret`（`slots.rs:17`）；无 `Field`/`Local`/`Thrown` 槽 |
+| R1 | 四类槽 + `Thrown` | ✅ | 🔶 | `SlotKind` 已含 `Param`/`Ret`/`Field`/`Local`；产出仍是 `Param`/`Ret`，`Field`/`Local` 以名字环境（`Scope`）形态存在；`Thrown` 由 R42′ 覆盖 |
 | R2 | 等式类（并查集） | ✅ | ❌ | 无并查集、无等式边；`type_of` 是单向求值 |
-| R3 | 路径槽 `root.seg[]` | ✅ | ❌ | `slots.rs` 全文仅一处 `MemberExpression`，是 `JSON.parse` 的 callee；`x.a.b` 不入图 |
+| R3 | 路径槽 `root.seg[]` | ✅ | 🔶 | `Scope::field` 沿 `@typedef` 落字段，`x[i]` 取数组元素（`static_member`/`computed_member`）；Field 尚未独立成槽出账 |
 | R4 | 来源记录 | ✅ | 🔶 | `Source` 只有 jsdoc/inferred/any，不记 `await:`/`literal:*`/`for-of` |
-| R5 | 声明与证据分离 | ✅ | ❌ | `Slot` 只有单一 `ty`（`slots.rs:56`），无 `declared`/`evidence`；JSDoc 命中即 `Source::Jsdoc` 定案 |
+| R5 | 声明与证据分离 | ✅ | ✅ | `Slot.declared` / `Slot.evidence` / `Slot.nullable` 三字段分离；`ty` 由声明优先求解，声明不参与 join |
 | R6 | 字面量定型 | ✅ | ✅ | `type_of` 各字面量分支（`slots.rs:106–114`）；单一 `Num`，符合 §3 |
-| R7 | 赋值 / 返回边 | ✅ | 🔶 | `return` 有 `ReturnCollector`；`x = e` 无赋值边（无 Field/Local 槽可落） |
+| R7 | 赋值 / 返回边 | ✅ | 🔶 | `return` 有 `ReturnCollector`；`const x = <expr>` 单向注入名字环境；`x = e` 赋值仍无边 |
 | R8 | 实参有向候选 | ✅ | ❌ | 无 `param_args` 候选登记 |
 | R9 | 调用结果单向注入 | ✅ | ❌ | 无 `flows` |
 | R10 | 结构信号 | ✅ | 🔶 | 表达式侧已实现：`- * / % ** << >> >>> \| ^ &` → `Num`（`slots.rs:199–209`）、比较 → `Bool`（`177–187`）；**缺操作数回填**（`x * 2` 不回填 `x`）与 `x === "s"/123` 的字面量信号 |
-| R11 | 可空信号 | ✅ | 🔶 | `??` 有（`join(Null)`，`159–162`）；`?.` / `== null` 只当 `Bool`，不标 `nullable` |
+| R11 | 可空信号 | ✅ | 🔶 | `??` 与 `?.` 都标可空（`ChainExpression` → `Opt`）；`== null` 仍只当 `Bool` |
 | R12 | 对象字面量 → 字段（单向） | ✅ | ✅ | `ObjectExpression` 建 `Obj(fields)`（`127–142`） |
 | R13 | 迭代绑定 | ✅ | ❌ | 无 `ForOfStatement` |
 | R16 | join 格 | ✅ | ✅ | `ty::join`（`ty.rs:80–171`）：⊥ 吸收、可空不双包、`Bool ⊔ payload = payload \| false`（`101`）、具体侧压 `AnyObj`（`104–105`） |
@@ -89,7 +89,7 @@ tsc 清不了零的文件保持 `.js`（`.js + allowJs:true + checkJs:false`）�
 | R22 | 全局变量定型 | ✅ | ❌ | 顶层 `const` / 导入常量不入图 |
 | R23 | 不读配置里的类型 | ✅ | ✅ | `config.rs` 只读定位与词汇（`transport_fns`/`dsl_ctors`/`opaque`） |
 | R24 | 动态边界 D7 | ✅ | ❌ | 无边界函数抑制 |
-| R25 | 声明是契约不是证据 | ✅ | ❌ | 见 R5。`{*}`/`{any}` 落 `Source::Jsdoc` 直接定案，从未进入推断 |
+| R25 | 声明是契约不是证据 | ✅ | ✅ | `{*}`/`{any}` 视为无声明（`parse_param_tag` 的 `typed` 已剔除），落 `Source::Any` 进债务 |
 | R27 | 点号式声明 | ✅ | ❌ | 无 Field 槽 |
 | R28 | `@typedef` 只做匹配 | ✅ | 🔶 | 全量展开成 `_types.d.ts`（3722 行别名），不是 "matched roots only" |
 | R29 | 判定类别 | ✅ | 🔶 | 16 类 `ProblemKind` 齐；`undetermined`/`value_conflicts` 未产 |
@@ -97,12 +97,12 @@ tsc 清不了零的文件保持 `.js`（`.js + allowJs:true + checkJs:false`）�
 | R30′ | 显式 `any` + 债务登记 | — | ✅ | `Source::Any` + `rules::debt_of`（`rules.rs:121–137`） |
 | R31 | 缺陷口径与互斥 | ✅ | 🔶 | `jsdoc_mismatch` 有（`error.rs`）；读者优先级未全实现 |
 | R32 | 错误模型 | ✅ | ⛔ | 由 R42′ 取代 |
-| R33 | 可选链供形状 | ✅ | ❌ | 无 `ChainExpression` |
-| R34 | 动态键的对象性 | ✅ | ❌ | 无 `ComputedMemberExpression` |
+| R33 | 可选链供形状 | ✅ | 🔶 | `ChainExpression` 已解成员路径，尚未把形状回供给根槽 |
+| R34 | 动态键的对象性 | ✅ | 🔶 | 数值下标取数组元素；键集封闭/对象键位仍靠 `widen_keys` |
 | R35 | 同源可比 / 近似不指控 | ✅ | ❌ | 无 `data_source_groups`、无 `approx_ev` |
 | R36 | `Object.keys(x)` 证明对象性 | ✅ | ❌ | `type_of_call_call` 只认 transport / dsl 构造 / `JSON.parse`（`241–263`） |
 | R38 | 联合只允许 `T \| null` | ✅ | 🔶 | `classify_union` 只分类（R27′），非法联合不阻断 |
-| R39 | null 只作可空信号 | ✅ | 🔶 | `Ty::Null` 入 join；`null ⊔ void = void` 未见 |
+| R39 | null 只作可空信号 | ✅ | ✅ | `return null` 不入证据、只置 `nullable`；独占时落 ⊥ → R30′ 显式 `any`；`Opt` 由格生成 |
 | R41 | 弱字符串唯一默认 | ✅ | ⛔ | 被 R30′ 取代 |
 | R42′ | 错误侧四件 | — | ✅ | `error.rs` 655 行：`ErrorSummary` + `@throws` 不相交 + 边界归一 |
 | R43 | `JSON.parse` / per-caller 根 | ✅ | 🔶 | ① `JSON.parse → AnyObj` ✅（`256`）；② per-caller 只做"跳过注入"（`apply.rs` 的 `json_parse`/`var_end` 判断），没有"按调用点查询文本反向注入" |
