@@ -121,19 +121,6 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
                     doc.type_params.push(n.to_string());
                 }
             }
-        } else if let Some(rest) = line.strip_prefix("@type") {
-            // `@typedef X` 后面跟的 `@type {object}` 是 typedef 自己的底类型，不是变量的 @type。
-            // 判据用"本块内是否已出现过 @typedef"，不能用跨块的 pending_typedef：
-            // 那玩意在文件里一旦被置位，后面所有块的 `@type` 都会被误跳过。
-            // `{any}` 也要认：`parse_type_head` 对 any 的 typed 标志是 false（它表示"没写类型"），
-            // 但 `/** @type {any} */` 是作者显式要求的宽松，不能当没写。
-            if doc.typedefs.is_empty() && doc.var_type.is_none() {
-                let (raw, _) = take_type_prefix(rest);
-                if !raw.is_empty() {
-                    let (ty, _) = parse_type_head(rest);
-                    doc.var_type = Some(ty);
-                }
-            }
         } else if let Some(rest) = line.strip_prefix("@typedef") {
             let (ty, _) = parse_type_head(rest);
             let name = rest
@@ -144,6 +131,20 @@ fn parse_block(body: &str, start: u32, end: u32) -> JsDoc {
             if !name.is_empty() {
                 doc.typedefs.insert(name.clone(), ty);
                 pending_typedef = Some(name);
+            }
+        } else if let Some(rest) = line.strip_prefix("@type") {
+            // 顺序上必须排在 `@typedef` 之后：`@typedef ...` 也以 `@type` 开头，
+            // 让 `@type` 先匹配的话，`else if` 链就再也不会走到 typedef 分支。
+            // `@typedef X` 后面那份 `@type {object}` 是本块已解析出 typedef 时的底类型声明，
+            // 不当变量的 `@type`。
+            // `{any}` 也要认：`parse_type_head` 对 any 的 typed 标志是 false（它表示"没写类型"），
+            // 但 `/** @type {any} */` 是作者显式要求的宽松，不能当没写。
+            if doc.typedefs.is_empty() && doc.var_type.is_none() {
+                let (raw, _) = take_type_prefix(rest);
+                if !raw.is_empty() {
+                    let (ty, _) = parse_type_head(rest);
+                    doc.var_type = Some(ty);
+                }
             }
         } else if let Some(rest) = line
             .strip_prefix("@property")
