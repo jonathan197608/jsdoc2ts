@@ -283,7 +283,7 @@ pub struct SlotMetrics {
     pub slots_any: usize,
     pub typedefs: usize,
     pub sentinel_idiom: usize,
-    /// JSDoc 名字与 SDL 只差大小写（`EOPResponse` vs `Eopresponse`），按 SDL 拼写消解
+    /// JSDoc 名字与 SDL 只差大小写，按 SDL 拼写消解
     pub name_case_drift: usize,
     /// `[types] opaque` 命中的槽数（业务侧类型，按 AnyObj 处理）
     pub opaque_named: usize,

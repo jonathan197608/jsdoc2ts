@@ -12,6 +12,10 @@ build.log
 # 本地运行产物：out/ts 是纯中间产物，不进任何仓
 /out/
 
+# 债务账本默认落在当前目录：含语料文件路径与函数名，绝不能进公仓
+/MISSING_ANNOTATION.md
+/PROBLEMS.md
+
 # bun 本地缓存（typescript 等只在本地装）
 /.bun-cache/
 node_modules/

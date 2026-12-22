@@ -55,7 +55,7 @@ tsc 清不了零的文件保持 `.js`（`.js + allowJs:true + checkJs:false`）�
 
 ### 2.1 实现状态总账（2026-12-22 按代码核对）
 
-旧引擎（`xtranslate`，JS→Rust）的 ✅ **不等于**新引擎继承。`jsdoc2ts` 是从零写的 Rust + oxc 实现，本节逐条核对。
+旧引擎（上一代 JS→Rust 实现）的 ✅ **不等于**新引擎继承。`jsdoc2ts` 是从零写的 Rust + oxc 实现，本节逐条核对。
 
 | 标记 | 含义 |
 |---|---|
