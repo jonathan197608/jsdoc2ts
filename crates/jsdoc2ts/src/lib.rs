@@ -318,6 +318,8 @@ pub fn analyze(config_path: &Path) -> Result<Report, Box<dyn std::error::Error>>
                         slots::Source::Any => sm.rets_any += 1,
                     }
                 }
+                // R1：Field/Local 只作证据载体，不投影、不计入形参/返回统计
+                slots::SlotKind::Field | slots::SlotKind::Local => {}
             }
             match s.source {
                 slots::Source::Jsdoc => sm.slots_jsdoc += 1,

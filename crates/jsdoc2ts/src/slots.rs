@@ -13,10 +13,15 @@ use oxc_span::{GetSpan, SourceType, Span};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// R1：四类槽。目前产出并渲染的是 `Param` / `Ret`；`Field`（成员路径 `root.seg[].seg`，R3）
+/// 与 `Local`（函数体内的 `let`/`const` 绑定）作为证据载体先建出枚举位，
+/// 由 L1 的路径解析（`Env`）与局部定型逐步填上；`Global`（模块级绑定）不投影，按 R1 单列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
     Param,
     Ret,
+    Field,
+    Local,
 }
 
 impl SlotKind {
@@ -24,6 +29,8 @@ impl SlotKind {
         match self {
             SlotKind::Param => "param",
             SlotKind::Ret => "ret",
+            SlotKind::Field => "field",
+            SlotKind::Local => "local",
         }
     }
 }
@@ -53,7 +60,18 @@ pub struct Slot {
     pub kind: SlotKind,
     /// 形参名；返回槽为 `$ret`
     pub name: String,
+    /// 求解结果：渲染到 `.ts` 的那个类型
     pub ty: Ty,
+    /// R5：JSDoc 声明（契约）。与证据分字段存放，**不参与 join**。
+    /// 保留原样是为了出账时能按 R31 判「声明是否覆盖证据」（`jsdoc_mismatch`），
+    /// 也为了改写建议能把声明原串还回去。
+    pub declared: Option<Ty>,
+    /// R5：代码证据（默认值、`return` 表达式、赋值）。空 = 没有证据。
+    /// `ty` 由 `declared` 优先、证据兜底求解，两者都缺才是 R30′ 显式 any。
+    pub evidence: Vec<Ty>,
+    /// R39：可空信号（`null`/`undefined` 证据、`?.`、`??`、`== null`）。
+    /// 只作标记，不单独发明类型；`ty` 里是否带 `null` 仍由格决定。
+    pub nullable: bool,
     pub source: Source,
     /// JSDoc 写了 `[x]`（可省略形参）：发成 `x?: T` 而不是 `x: T`
     pub optional: bool,
@@ -426,20 +444,34 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                         }
                     })
                 });
-                let (ty, source, unresolved) = match docp {
-                    Some(pd) if pd.typed => (pd.ty.clone(), Source::Jsdoc, false),
-                    _ => match default_expr {
-                        Some(init) => {
-                            let t = self.ctx.type_of(init);
-                            if t.is_resolved() {
-                                (t, Source::Inferred, false)
-                            } else {
-                                (Ty::Unknown, Source::Any, false)
-                            }
+                // R5：声明与证据分字段。声明（契约）不参与 join，求解时优先取用（R31 口径）；
+                // 证据（默认值等）只在没有声明时兜底。
+                let declared: Option<Ty> = match docp {
+                    Some(pd) if pd.typed => Some(pd.ty.clone()),
+                    _ => None,
+                };
+                let evidence: Vec<Ty> = match default_expr {
+                    Some(init) => {
+                        let t = self.ctx.type_of(init);
+                        if t.is_resolved() {
+                            vec![t]
+                        } else {
+                            Vec::new()
                         }
+                    }
+                    None => Vec::new(),
+                };
+                let (ty, source, unresolved) = match &declared {
+                    Some(t) => (t.clone(), Source::Jsdoc, false),
+                    None => match evidence.first() {
+                        Some(t) => (t.clone(), Source::Inferred, false),
                         None => (Ty::Unknown, Source::Any, false),
                     },
                 };
+                // R39：`f(x = null)` / `f(x = undefined)` 的默认值只是可空信号，不作证据型。
+                let nullable = evidence
+                    .iter()
+                    .any(|t| matches!(t, Ty::Null | Ty::Undefined));
                 let ins = match &p.pattern {
                     BindingPattern::AssignmentPattern(ap) => ap.left.span().end,
                     other => other.span().end,
@@ -459,6 +491,9 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     kind: SlotKind::Param,
                     name: pname.clone(),
                     ty,
+                    declared,
+                    evidence,
+                    nullable,
                     source,
                     optional: docp.map(|d| d.optional).unwrap_or(false)
                         // 观测到少传：调用点最少只给 k 个实参，则第 k 个起的形参可省略
@@ -477,6 +512,9 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     kind: SlotKind::Param,
                     name: format!("...{}", pattern_name(&rest.rest.argument)),
                     ty: Ty::Array(Box::new(Ty::Unknown)),
+                    declared: None,
+                    evidence: Vec::new(),
+                    nullable: false,
                     source: Source::Any,
                     optional: false,
                     widen_keys: false,
@@ -526,13 +564,22 @@ impl<'c, 'a> FnCollector<'c, 'a> {
             sentinel = ss.hit;
         }
 
-        let (ret_ty, ret_src, ret_unresolved) = match doc {
-            Some(d) if d.returns_typed => {
-                let t = d.returns.clone().unwrap_or(Ty::Unknown);
+        // R5：返回槽同样拆声明/证据。声明（契约）不参与 join（R25），证据只在无声明时兜底。
+        let ret_declared: Option<Ty> = match doc {
+            Some(d) if d.returns_typed => Some(d.returns.clone().unwrap_or(Ty::Unknown)),
+            _ => None,
+        };
+        // R39：`return null` / `return undefined` 只作可空信号；能否落进类型仍由格（R16）决定。
+        let ret_nullable = ret_tys
+            .iter()
+            .any(|t| matches!(t, Ty::Null | Ty::Undefined));
+        let ret_evidence = ret_tys.clone();
+        let (ret_ty, ret_src, ret_unresolved) = match &ret_declared {
+            Some(t) => {
                 let unresolved = matches!(t, Ty::Named(_));
-                (t, Source::Jsdoc, unresolved)
+                (t.clone(), Source::Jsdoc, unresolved)
             }
-            _ => {
+            None => {
                 // 有一条 return 推不出类型（⊥）时，join 会把它当"没有证据"丢掉，
                 // 于是 `return null` + `return someAnyChain` 只剩 `null`（TS 里就是 `never`
                 // 的来源）。可空侧被 ⊥ 收窄，是"把不知道写成确定"，必须退回 `any`。
@@ -561,6 +608,9 @@ impl<'c, 'a> FnCollector<'c, 'a> {
             kind: SlotKind::Ret,
             name: "$ret".to_string(),
             ty: ret_ty,
+            declared: ret_declared,
+            evidence: ret_evidence,
+            nullable: ret_nullable,
             source: ret_src,
             optional: false,
             widen_keys: false,
