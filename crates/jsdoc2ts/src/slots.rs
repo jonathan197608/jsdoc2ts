@@ -11,7 +11,7 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 use oxc_syntax::scope::ScopeFlags;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
@@ -326,10 +326,39 @@ impl<'c, 'a> Visit<'a> for SentinelScan<'c, 'a> {
     }
 }
 
+/// 调用点的实参个数（R8 的有向候选）：`f(a, b)` 记下 `f` 最少被传过 2 个。
+///
+/// 只用来决定「尾部形参是否可省略」。JS 里少传就是 `undefined`；若 `.ts` 把形参全写成必填，
+/// 每个少传的调用点都报 TS2554（`createOrder` 9 参被传 7 个，单文件 18 条）。
+/// 这里只放宽**真实观测到少传**的那几个位置，不靠猜，也不碰带 spread 的调用（个数不定）。
+struct CallArityScan {
+    out: BTreeMap<String, usize>,
+}
+
+impl<'a> Visit<'a> for CallArityScan {
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        let spread = it
+            .arguments
+            .iter()
+            .any(|a| matches!(a, Argument::SpreadElement(_)));
+        if !spread {
+            if let Expression::Identifier(id) = &it.callee {
+                let n = it.arguments.len();
+                let e = self.out.entry(id.name.as_str().to_string()).or_insert(n);
+                if n < *e {
+                    *e = n;
+                }
+            }
+        }
+        walk::walk_call_expression(self, it);
+    }
+}
+
 struct FnCollector<'c, 'a> {
     src: &'a str,
     docs: &'c [JsDoc],
     ctx: &'c Ctx<'a>,
+    arity: &'c BTreeMap<String, usize>,
     out: Vec<FnReport>,
 }
 
@@ -402,7 +431,9 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     name: pname,
                     ty,
                     source,
-                    optional: docp.map(|d| d.optional).unwrap_or(false),
+                    optional: docp.map(|d| d.optional).unwrap_or(false)
+                        // 观测到少传：调用点最少只给 k 个实参，则第 k 个起的形参可省略
+                        || self.arity.get(&name).is_some_and(|&k| idx >= k),
                     unresolved_name: unresolved,
                     opaque_name: None,
                     malformed_type: None,
@@ -660,10 +691,16 @@ pub fn analyze_file(
     };
     en.visit_program(&ret.program);
 
+    let mut ar = CallArityScan {
+        out: BTreeMap::new(),
+    };
+    ar.visit_program(&ret.program);
+
     let mut c = FnCollector {
         src,
         docs: &docs,
         ctx,
+        arity: &ar.out,
         out: Vec::new(),
     };
     c.visit_program(&ret.program);
