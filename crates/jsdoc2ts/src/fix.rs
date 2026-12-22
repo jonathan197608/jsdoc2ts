@@ -13,7 +13,7 @@
 //! 两条规则都幂等：守卫本身构成"容忍 null"的用法，`.getTime()` 后的操作数不再是
 //! 标识符，因此重复执行不会叠加。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{walk, Visit};
@@ -33,6 +33,13 @@ pub(crate) struct FixReport {
     pub items: Vec<String>,
 }
 
+/// 标记类别：容忍 null / 解引用。
+#[derive(Clone, Copy)]
+enum Slot {
+    Tolerant,
+    Deref,
+}
+
 /// 候选：一个可空调用结果的绑定。
 struct Cand {
     scope: u32,
@@ -45,11 +52,15 @@ struct Cand {
 struct FixScan {
     /// 作用域栈，`0` 表示程序顶层，否则是函数 `span.start`
     stack: Vec<u32>,
-    /// 作用域内被"容忍"使用的名字（可空判断、可选链等）
-    tolerant: BTreeSet<(u32, String)>,
-    /// 作用域内被解引用过的名字（`x.y` / `x[...]` / `x()`）——
-    /// 只有它们"null 必然抛错"，插守卫才不影响语义
-    deref: BTreeSet<(u32, String)>,
+    /// 作用域内被"容忍"使用的名字（可空判断、可选链等）→ 最早的容忍位置。
+    ///
+    /// 存位置而不是布尔：容忍只看**解引用之前**发生过的那次。`resp.code` 在 31 行、
+    /// `resp?.data` 在 35 行时，35 行的容忍不能替 31 行的解引用作保——那正是"先解引用
+    /// 后判空"的真缺陷形态，必须仍然插守卫。
+    tolerant: BTreeMap<(u32, String), u32>,
+    /// 作用域内被解引用过的名字（`x.y` / `x[...]` / `x()`）→ 最早的解引用位置。
+    /// 只有它们"null 必然抛错"，插守卫才不影响语义。
+    deref: BTreeMap<(u32, String), u32>,
     /// 作用域内可证为 `Date` 的名字
     dates: BTreeSet<(u32, String)>,
     cands: Vec<Cand>,
@@ -62,14 +73,16 @@ impl<'a> FixScan {
         *self.stack.last().unwrap_or(&0)
     }
 
-    fn mark_ident(
-        &mut self,
-        e: &Expression<'_>,
-        set: fn(&mut FixScan) -> &mut BTreeSet<(u32, String)>,
-    ) {
+    fn mark_ident_at(&mut self, e: &Expression<'_>, pos: u32, slot: Slot) {
         if let Expression::Identifier(id) = e {
             let key = (self.scope(), id.name.as_str().to_string());
-            set(self).insert(key);
+            let map = match slot {
+                Slot::Tolerant => &mut self.tolerant,
+                Slot::Deref => &mut self.deref,
+            };
+            map.entry(key)
+                .and_modify(|p| *p = (*p).min(pos))
+                .or_insert(pos);
         }
     }
 
@@ -219,18 +232,39 @@ impl<'a> Visit<'a> for FixScan {
         walk::walk_variable_declaration(self, it);
     }
 
+    /// `x = await f(...)`：形如 `let x; ...; x = await golang(...)`。
+    ///
+    /// 语料里这类"先声明后赋值"很常见（`let resp; resp = await golang(...)`），
+    /// 声明处没有初始值，只能从赋值语句拿被调者。守卫落在**这条赋值语句之后**：
+    /// null 走到后续解引用必抛，插守卫不改语义。
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &it.left {
+            if let Some(c) = call_of(&it.right) {
+                if let Some(callee) = callee_name(c) {
+                    self.cands.push(Cand {
+                        scope: self.scope(),
+                        name: id.name.as_str().to_string(),
+                        callee: callee.to_string(),
+                        stmt_end: it.span.end,
+                    });
+                }
+            }
+        }
+        walk::walk_assignment_expression(self, it);
+    }
+
     fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
         if it.optional() {
             // `x?.y`：只容忍 `?.` 的**直接左值**。`a.b?.c` 里 `?.` 保护的是 `a.b`，
             // 取 `a.b` 这一步仍要求 `a` 非空——把整条链的根都标成 tolerant 会漏掉真解引用。
-            self.mark_ident(it.object(), |s| &mut s.tolerant);
+            self.mark_ident_at(it.object(), it.span().start, Slot::Tolerant);
         } else {
             // `x.y` / `x[k]`：null 到根这里必抛
             let mut root = it.object();
             while let Some(m) = root.as_member_expression() {
                 root = m.object();
             }
-            self.mark_ident(root, |s| &mut s.deref);
+            self.mark_ident_at(root, it.object().span().start, Slot::Deref);
         }
         walk::walk_member_expression(self, it);
     }
@@ -238,30 +272,30 @@ impl<'a> Visit<'a> for FixScan {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         // `x(...)`：null 到调用点必抛（`x?.()` 除外）
         if !it.optional {
-            self.mark_ident(&it.callee, |s| &mut s.deref);
+            self.mark_ident_at(&it.callee, it.span.start, Slot::Deref);
         }
         walk::walk_call_expression(self, it);
     }
 
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
         // `if (x)` / `if (!x)` 之类的真值判断都算"容忍 null"
-        self.mark_ident(&it.test, |s| &mut s.tolerant);
+        self.mark_ident_at(&it.test, it.span.start, Slot::Tolerant);
         walk::walk_if_statement(self, it);
     }
 
     fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
-        self.mark_ident(&it.test, |s| &mut s.tolerant);
+        self.mark_ident_at(&it.test, it.span.start, Slot::Tolerant);
         walk::walk_while_statement(self, it);
     }
 
     fn visit_do_while_statement(&mut self, it: &DoWhileStatement<'a>) {
-        self.mark_ident(&it.test, |s| &mut s.tolerant);
+        self.mark_ident_at(&it.test, it.span.start, Slot::Tolerant);
         walk::walk_do_while_statement(self, it);
     }
 
     fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
         if it.operator == UnaryOperator::LogicalNot {
-            self.mark_ident(&it.argument, |s| &mut s.tolerant);
+            self.mark_ident_at(&it.argument, it.span.start, Slot::Tolerant);
         }
         walk::walk_unary_expression(self, it);
     }
@@ -278,8 +312,8 @@ impl<'a> Visit<'a> for FixScan {
             let null_side = matches!(it.left, Expression::NullLiteral(_))
                 || matches!(it.right, Expression::NullLiteral(_));
             if null_side {
-                self.mark_ident(&it.left, |s| &mut s.tolerant);
-                self.mark_ident(&it.right, |s| &mut s.tolerant);
+                self.mark_ident_at(&it.left, it.span.start, Slot::Tolerant);
+                self.mark_ident_at(&it.right, it.span.start, Slot::Tolerant);
             }
         }
         // `Date - Date`：两侧都补 `.getTime()`
@@ -306,15 +340,15 @@ impl<'a> Visit<'a> for FixScan {
     }
 
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
-        self.mark_ident(&it.test, |s| &mut s.tolerant);
+        self.mark_ident_at(&it.test, it.span.start, Slot::Tolerant);
         walk::walk_conditional_expression(self, it);
     }
 
     fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
         // `x ?? y` / `x && y` / `x || y`：都是"容忍 null"的短路写法
-        self.mark_ident(&it.left, |s| &mut s.tolerant);
+        self.mark_ident_at(&it.left, it.span.start, Slot::Tolerant);
         if it.operator != LogicalOperator::Coalesce {
-            self.mark_ident(&it.right, |s| &mut s.tolerant);
+            self.mark_ident_at(&it.right, it.span.start, Slot::Tolerant);
         }
         walk::walk_logical_expression(self, it);
     }
@@ -350,6 +384,20 @@ pub(crate) fn ty_nullable(t: &crate::ty::Ty) -> bool {
     }
 }
 
+/// 是否需要在绑定语句后插 null 守卫。
+///
+/// 只有"被解引用过、且首次解引用早于首次容忍证据"才需要：
+/// - 先判空再解引用（`if (!x) return; x.a`）→ 不用插
+/// - 先解引用再判空（`x.a; if (!x) ...`）→ 必须插，那正是隐藏缺陷形态
+/// - 只有 `x?.a`、从没解引用 → 不用插，null 本来不抛
+fn needs_guard(deref_at: Option<u32>, tolerant_at: Option<u32>) -> bool {
+    match (deref_at, tolerant_at) {
+        (Some(d), Some(t)) => d < t,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 /// 为一个文件算出修复编辑。`nullable_fns`：`@returns` 含空值臂的函数名。
 pub(crate) fn plan(src: &str, nullable_fns: &BTreeSet<String>) -> (Vec<Edit>, FixReport) {
     let alloc = oxc_allocator::Allocator::default();
@@ -360,33 +408,40 @@ pub(crate) fn plan(src: &str, nullable_fns: &BTreeSet<String>) -> (Vec<Edit>, Fi
 
     if std::env::var("JSDOC2TS_FIX_DEBUG").is_ok() {
         for c in &scan.cands {
+            let key = (c.scope, c.name.clone());
+            let t = scan.tolerant.get(&key).copied();
+            let d = scan.deref.get(&key).copied();
             eprintln!(
-                "[fix] {} <- {}({}) nullable={} tolerant={}",
+                "[fix] {} <- {}() nullable={} tolerant_at={:?} deref_at={:?} need_guard={}",
                 c.name,
                 c.callee,
-                c.callee,
                 nullable_fns.contains(&c.callee),
-                scan.tolerant.contains(&(c.scope, c.name.clone()))
+                t,
+                d,
+                needs_guard(d, t)
             );
         }
     }
     let mut edits: Vec<Edit> = Vec::new();
     let mut rep = FixReport::default();
 
-    // 可空调用结果：只有作用域内"从不判空"的才插守卫
-    let mut seen: BTreeSet<(u32, String)> = BTreeSet::new();
+    // 可空调用结果：只在"解引用早于任何容忍证据"时插守卫
+    // 去重键带语句位置：同一函数作用域里两个分支各有一个 `const resp`，是两次独立绑定，
+    // 都要按各自的用法判定（早先只按 (scope,name) 去重，第二个分支被静默跳过）。
+    let mut seen: BTreeSet<(u32, String, u32)> = BTreeSet::new();
     for c in &scan.cands {
         if !nullable_fns.contains(&c.callee) {
             continue;
         }
-        if scan.tolerant.contains(&(c.scope, c.name.clone())) {
+        let key = (c.scope, c.name.clone());
+        // null 走到解引用必抛；只有"真的被解引用、且早于容忍证据"才插，否则就是改语义
+        if !needs_guard(
+            scan.deref.get(&key).copied(),
+            scan.tolerant.get(&key).copied(),
+        ) {
             continue;
         }
-        // 只有"真的被解引用"才插：否则 null 本来不会抛，插了就是改语义
-        if !scan.deref.contains(&(c.scope, c.name.clone())) {
-            continue;
-        }
-        if !seen.insert((c.scope, c.name.clone())) {
+        if !seen.insert((c.scope, c.name.clone(), c.stmt_end)) {
             continue;
         }
         let indent = line_indent(src, c.stmt_end);
@@ -449,6 +504,36 @@ mod tests {
         // 幂等：守卫本身构成"容忍 null"的用法
         let (_, again) = plan(&fixed, &names(&["golang"]));
         assert_eq!(again.null_guard, 0, "{fixed}");
+    }
+
+    #[test]
+    fn guards_deref_before_tolerate() {
+        // 先解引用、后判空：35 行的 `resp?.data` 不能替 31 行的 `resp.code` 作保
+        let src = "async function go() {\n  const resp = await golang(\"x\", {});\n  if (resp.code === \"EMPTY\") return null;\n  if (!resp?.data) return null;\n  return resp.data;\n}\n";
+        let (_, rep) = plan(src, &names(&["golang"]));
+        assert_eq!(rep.null_guard, 1);
+
+        // 反过来（先判空、后解引用）不需要守卫
+        let ok = "async function go() {\n  const resp = await golang(\"x\", {});\n  if (!resp) return null;\n  return resp.code;\n}\n";
+        assert_eq!(plan(ok, &names(&["golang"])).1.null_guard, 0);
+    }
+
+    #[test]
+    fn guards_assign_form() {
+        // `let x; x = await f()`：声明处无初值，只能从赋值语句取被调者
+        let src = "async function go() {\n  let resp;\n  resp = await golang(\"x\", {});\n  return resp.code;\n}\n";
+        let (edits, rep) = plan(src, &names(&["golang"]));
+        assert_eq!(rep.null_guard, 1);
+        let fixed = apply(src, edits);
+        assert!(fixed.contains("if (resp == null)"), "{fixed}");
+    }
+
+    #[test]
+    fn two_bindings_in_one_scope_both_guarded() {
+        // 同一函数作用域里两个分支各有一个 `resp`，是两次独立绑定，都要判
+        let src = "async function go(k) {\n  if (k) {\n    const resp = await golang(\"a\", {});\n    return resp.code;\n  }\n  const resp = await golang(\"b\", {});\n  return resp.code;\n}\n";
+        let (_, rep) = plan(src, &names(&["golang"]));
+        assert_eq!(rep.null_guard, 2);
     }
 
     #[test]
