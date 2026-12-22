@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/jsdoc2ts", "crates/cargo-jsdoc2ts"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.97"
 license = "MIT"

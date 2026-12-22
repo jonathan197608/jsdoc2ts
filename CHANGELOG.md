@@ -3,7 +3,7 @@
 格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本语义按 [SemVer](https://semver.org/)。
 `crates.io` 上的正文以 `README.en.md` 为准，这里只记改动本身。
 
-## [Unreleased]
+## [0.2.1] - 2026-12-22
 
 ### Added
 
