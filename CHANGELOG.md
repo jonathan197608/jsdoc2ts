@@ -11,6 +11,7 @@
 - **R3 路径槽**：新增名字环境 `Scope`（形参类型 + `const` 绑定的单向注入）与文件级 `@typedef` 字段表；`o.f`、`o?.f`、`arr[i]` 能落到字段与元素类型，`ChainExpression` 单独解包。同时建出 `SlotKind::Field` / `SlotKind::Local` 枚举位（R1）。
 - **R39 null 只作可空信号**：`return null` / `return undefined` 不再进证据列表，只置 `nullable`；与有型分支并存时包 `Opt`，独占时落 ⊥ 交 R30′ 显式 `any`。
 - 早退空形状 `return [{}, {}]` 与全形状 return 并存时，`Array<Obj>` → `Array<Partial<Obj>>`（此前只认顶层 `return {}`）。
+- **R31 出账**：新增 `jsdoc_mismatch`（`decl_covers` 按类型类别判声明是否覆盖证据）。语料实测 10 条，全部是声明侧缺陷（`return false` 哨兵被声明成数组、`@returns {undefined}` 却返布尔），改注释即可。箭头函数不判（JSDoc 归属不可靠）。
 
 ### Changed
 

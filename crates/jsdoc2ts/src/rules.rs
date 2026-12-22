@@ -117,6 +117,31 @@ pub fn check(f: &FnReport, imported: &std::collections::BTreeSet<String>, out: &
                 ),
             });
         }
+        // R31：声明覆盖证据 → 按声明；证据超出声明 → `jsdoc_mismatch`（声明侧缺陷，改注释即可）。
+        // 只按"类型类别"判，不比对象形状：形状差异是 R20′（子集取富者/字段并）的正常结果，
+        // 拿去指控声明只会制造噪音。
+        if let Some(d) = &s.declared {
+            // 箭头函数的 JSDoc 归属不可靠（`@returns` 可能写在外层函数上），不指控声明
+            if !contextual {
+                if let Some(ev) = s.evidence.iter().find(|ev| !decl_covers(d, ev)) {
+                    out.push(Problem {
+                        kind: ProblemKind::JsdocMismatch,
+                        file: f.file.clone(),
+                        line: f.line,
+                        col: 0,
+                        severity: Default::default(),
+                        detail: format!(
+                            "{} {}:{} 声明 {} 但证据 {}（R31 jsdoc_mismatch，应改声明）",
+                            fname(f),
+                            s.kind.as_str(),
+                            s.name,
+                            d.render(),
+                            ev.render()
+                        ),
+                    });
+                }
+            }
+        }
         if let Ty::Union(arms) = &s.ty {
             if classify_union(arms) == UnionClass::Incoherent {
                 out.push(Problem {
@@ -164,6 +189,38 @@ pub fn debt_of(f: &FnReport) -> Vec<DebtEntry> {
             boundary: f.exported || f.name == "main",
         })
         .collect()
+}
+
+/// R31 的粗粒度类别：只分到能"改注释"这一层，不进对象形状。
+fn shape_class(t: &Ty) -> &'static str {
+    match t {
+        Ty::Str => "string",
+        Ty::Num => "number",
+        Ty::Bool => "boolean",
+        Ty::Array(_) => "array",
+        Ty::Obj(_) | Ty::AnyObj | Ty::Rec(_) | Ty::Partial(_) => "object",
+        Ty::Fn(..) => "function",
+        Ty::Union(_) | Ty::Poly(_) => "union",
+        Ty::Named(_) => "named",
+        Ty::Opt(inner) => shape_class(inner),
+        Ty::Null | Ty::Undefined => "nullish",
+        Ty::Unknown | Ty::Conflict(_) => "any",
+    }
+}
+
+/// 声明是否覆盖证据。
+///
+/// `named`（typedef 未展开）与 `any`（⊥ / 已冲突）一律算覆盖——不拿不知道去指控声明。
+/// `union` 声明按"任一臂覆盖"算（`T | null` 的证据是 `T` 时应当通过）。
+fn decl_covers(declared: &Ty, ev: &Ty) -> bool {
+    if let Ty::Union(arms) = declared {
+        return arms.iter().any(|a| decl_covers(a, ev));
+    }
+    if let Ty::Union(arms) = ev {
+        return arms.iter().all(|a| decl_covers(declared, a));
+    }
+    let (d, e) = (shape_class(declared), shape_class(ev));
+    matches!(d, "any" | "named") || e == "any" || d == e
 }
 
 pub fn fname(f: &FnReport) -> String {

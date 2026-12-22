@@ -95,7 +95,7 @@ tsc 清不了零的文件保持 `.js`（`.js + allowJs:true + checkJs:false`）�
 | R29 | 判定类别 | ✅ | 🔶 | 16 类 `ProblemKind` 齐；`undetermined`/`value_conflicts` 未产 |
 | R30 | 局部免标注 | ✅ | ⛔ | 被 R30′ 取代（局部无槽） |
 | R30′ | 显式 `any` + 债务登记 | — | ✅ | `Source::Any` + `rules::debt_of`（`rules.rs:121–137`） |
-| R31 | 缺陷口径与互斥 | ✅ | 🔶 | `jsdoc_mismatch` 有（`error.rs`）；读者优先级未全实现 |
+| R31 | 缺陷口径与互斥 | ✅ | 🔶 | `decl_covers` 按**类型类别**判声明是否覆盖证据（不比对象形状），超出记 `jsdoc_mismatch`；`value_conflicts` 未产 |
 | R32 | 错误模型 | ✅ | ⛔ | 由 R42′ 取代 |
 | R33 | 可选链供形状 | ✅ | 🔶 | `ChainExpression` 已解成员路径，尚未把形状回供给根槽 |
 | R34 | 动态键的对象性 | ✅ | 🔶 | 数值下标取数组元素；键集封闭/对象键位仍靠 `widen_keys` |

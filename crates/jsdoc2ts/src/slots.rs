@@ -590,16 +590,12 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     Some(pd) if pd.typed => Some(pd.ty.clone()),
                     _ => None,
                 };
-                let evidence: Vec<Ty> = match default_expr {
-                    Some(init) => {
-                        let t = self.ctx.type_of(init);
-                        if t.is_resolved() {
-                            vec![t]
-                        } else {
-                            Vec::new()
-                        }
-                    }
-                    None => Vec::new(),
+                // R39：`f(x = null)` / `f(x = undefined)` 的默认值只是可空信号，不作证据型。
+                let init_ty = default_expr.map(|init| self.ctx.type_of(init));
+                let nullable = matches!(init_ty, Some(Ty::Null | Ty::Undefined));
+                let evidence: Vec<Ty> = match init_ty {
+                    Some(t) if t.is_resolved() && !matches!(t, Ty::Null | Ty::Undefined) => vec![t],
+                    _ => Vec::new(),
                 };
                 let (ty, source, unresolved) = match &declared {
                     Some(t) => (t.clone(), Source::Jsdoc, false),
@@ -608,10 +604,6 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                         None => (Ty::Unknown, Source::Any, false),
                     },
                 };
-                // R39：`f(x = null)` / `f(x = undefined)` 的默认值只是可空信号，不作证据型。
-                let nullable = evidence
-                    .iter()
-                    .any(|t| matches!(t, Ty::Null | Ty::Undefined));
                 let ins = match &p.pattern {
                     BindingPattern::AssignmentPattern(ap) => ap.left.span().end,
                     other => other.span().end,

@@ -31,6 +31,9 @@ pub enum ProblemKind {
     ErrorProtocolCompare,
     /// 函数 JSDoc 的 `@throws` 与实测抛出族不相交（声明可读 message，实测只抛字符串）
     ThrowsMismatch,
+    /// R31：声明是契约，但代码证据超出声明（类型类别不兼容）。
+    /// 处置是改声明（纯 JSDoc），不是放宽被调契约。
+    JsdocMismatch,
 }
 
 impl ProblemKind {
@@ -54,6 +57,7 @@ impl ProblemKind {
             ProblemKind::NonErrorThrow => "non_error_throw",
             ProblemKind::ErrorProtocolCompare => "error_protocol_compare",
             ProblemKind::ThrowsMismatch => "throws_mismatch",
+            ProblemKind::JsdocMismatch => "jsdoc_mismatch",
         }
     }
 
