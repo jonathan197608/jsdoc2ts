@@ -21,6 +21,10 @@
 
 ### Fixed
 
+- **R34′ 误把原始值的数字索引当成「把形参当 map」**：`routes/100` 的 `code[10] !== '2'`（`code` 是
+  `string`）被插成 `(code as Record<string, any>)[10]`，反而造出 TS2352「string 与 Record 无重叠」。
+  `string`/`number`/`boolean` 上的数字索引本来就合法（返回对应原始值），cast 条件里排除掉。
+  语料 tsc 173 → 172。
 - **箭头函数的 JSDoc `@param` 原先被整体忽略**。渲染层对所有箭头形参无差别写 `any`（R30′：类型由调用点
   上下文定型，写死会挡住推断），但这也把作者显式写的 `@param` 一起吃掉：`const f = async (index) => {}`
   上方写了 `@param {string} [index]`，产出仍是 `(index: any)` —— 既丢类型也丢可选性，进而挡住

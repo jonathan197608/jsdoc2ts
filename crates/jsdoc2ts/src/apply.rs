@@ -173,6 +173,11 @@ pub fn render(
                 && !ty.starts_with('[')
                 && !ty.starts_with("Array<")
                 && !ty.ends_with("[]")
+                // 原始值同样能按数字索引：`code[10]` 在 string 上返回 string，是合法用法。
+                // 插成 `(code as Record<string, any>)[10]` 反而造 TS2352（string 与 Record 无重叠）。
+                && ty != "string"
+                && ty != "number"
+                && ty != "boolean"
             {
                 for sp in &s.index_spans {
                     edits.push(Edit {
@@ -2423,6 +2428,24 @@ mod tests {
         assert!(marks.contains(&": Record<string, any>"));
         assert!(marks.contains(&": any[]"));
         assert_eq!(out.len(), 3, "const x = null 不动: {marks:?}");
+    }
+
+    #[test]
+    fn string_param_index_is_not_cast() {
+        // 原始值按数字索引是合法用法（`code[10]` 返回 string），不能当成「把形参当 map」
+        let src =
+            "/**\n * @param {string} code\n */\nfunction f(code) { return code[10] === \"2\"; }\n";
+        let (fns, _) = slots::analyze_file(
+            "a.js",
+            src,
+            &slots::Ctx {
+                transport_fns: &Default::default(),
+                dsl_ctors: &Default::default(),
+            },
+        );
+        let out = render_for_test(src, "a.js", &fns);
+        assert!(!out.contains("as Record<string, any>"), "{out}");
+        assert!(out.contains("code[10]"), "{out}");
     }
 
     #[test]
