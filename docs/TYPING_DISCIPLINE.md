@@ -68,7 +68,7 @@ tsc 清不了零的文件保持 `.js`（`.js + allowJs:true + checkJs:false`）�
 
 | 编号 | 规则 | 旧 | 新 | 代码证据 / 缺口 |
 |---|---|---|---|---|
-| R1 | 四类槽 + `Thrown` | ✅ | 🔶 | `SlotKind` 已含 `Param`/`Ret`/`Field`/`Local`；产出仍是 `Param`/`Ret`，`Field`/`Local` 以名字环境（`Scope`）形态存在；`Thrown` 由 R42′ 覆盖 |
+| R1 | 四类槽 + `Thrown` | ✅ | 🔶 | `SlotKind` 已含 `Param`/`Ret`/`Field`/`Local`；产出仍是 `Param`/`Ret`，`Field`/`Local` 以名字环境（`Scope`）形态存在；`Thrown` 由 R42′ 覆盖。形参渲染按 R1′：`@param {T} [x]` → `x?: T`，但形参自带默认值时**不发 `?`**（`?` 与初值共存是 TS1015，默认值本身已使实参可省略） |
 | R2 | 等式类（并查集） | ✅ | ❌ | 无并查集、无等式边；`type_of` 是单向求值 |
 | R3 | 路径槽 `root.seg[]` | ✅ | 🔶 | `Scope::field` 沿 `@typedef` 落字段，`x[i]` 取数组元素（`static_member`/`computed_member`）；Field 尚未独立成槽出账 |
 | R4 | 来源记录 | ✅ | 🔶 | `Source` 只有 jsdoc/inferred/any，不记 `await:`/`literal:*`/`for-of` |

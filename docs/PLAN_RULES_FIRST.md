@@ -204,6 +204,16 @@ R55′/R34 里"`const m = getMap()` 后被 `m[key]` 取用 → 发 `形状 & Rec
 
 **这一步同时确认了 R34 的剩余空间**：TS7053 的 20 条里，容器多是"投影/typedef 给出的封闭形状被字符串键索引"（如 `resp[key]`、`EOPResponse` 展开），要么需要声明侧改成联合（C6），要么落在封闭形状上本就该报——工具侧靠给形状开键位已经到顶，再加就是拿 any 换错误数。
 
+**批 2 第二项：R1′（默认值形参不发 `?`）**
+
+`@param {number|null} [seconds]` 配源码 `function f(seconds = null)`，投影发成 `seconds?: number | null = null` —— `?` 与初值共存是非法 TS（**TS1015**，4 条：`js/redis.ts:28`、`routes/164.ts:527`、`routes/42.ts:546`/`599`）。
+
+`Slot` 增 `has_default`（由 `AssignmentPattern.right` 判定，0.158 下默认值不在 `initializer`），渲染时 `?` 只在 `optional && !has_default` 时发。默认值本就使实参可省略，语义完全等价。结果 `tsc.errors` 299 → **295**，`TS1015` 归零，其它错误码无反弹。
+
+**TS18047/48（26 条）不属于工具缺口**
+
+抽样核对 SDL：`accept_complete_values: [Facet!]` —— 列表元素非空、但**列表本身可空**，投影发 `any[] | undefined` 是照契约来的。`create_patch.ts(935)` 直接 `orders.forEach(...)`、`routes/164.ts(90)` 的 `order: Record<string, any> | null` 首行就 `order.myself...`，都是**未判空即解引用**，属类型系统抓到的真实风险（`42配送异常.ts` 的 `iccids` 即已记录的 C2）。这批要动的是语料侧判空或契约声明，工具侧把它们抹平就是掩盖。
+
 **产物与追踪**：`transpile` 的报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--write-back` 语义为"同时写回语料"，默认关闭。机械修复是流水线的一步，不单独暴露子命令。
 
 ## 5. 阶段 D：重跑语料，出真实缺口

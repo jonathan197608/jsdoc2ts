@@ -7,6 +7,9 @@
 
 ### Fixed
 
+- **R1′：形参带默认值时不发 `?`**。`@param {number|null} [seconds]` 配 `f(seconds = null)` 曾投影成
+  `seconds?: number | null = null`，`?` 与初值共存是非法 TS（TS1015，4 处）。`Slot` 增 `has_default`，
+  `?` 仅在 `optional && !has_default` 时发；默认值本身已使实参可省略，语义等价。`tsc.errors` 299 → **295**。
 - **R34′：动态索引证据按函数体归属判定**（`LocalComputedScan`）。
   `const m = getMap()` 被 `m[key]` 取用时补 `& Record<string, any>` 的判定，此前用**文件级**
   名字集合：`result`、`data` 这类高频名在别处被索引，就把无关函数里的同名声明也开了键位。

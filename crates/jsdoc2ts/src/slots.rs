@@ -75,6 +75,9 @@ pub struct Slot {
     pub source: Source,
     /// JSDoc 写了 `[x]`（可省略形参）：发成 `x?: T` 而不是 `x: T`
     pub optional: bool,
+    /// 形参带默认值（`f(x = 1)`）。`?` 与 `= 初值` 不能共存（TS1015），
+    /// 渲染时必须让位：默认值本身已经使实参可省略。
+    pub has_default: bool,
     /// 该槽在本函数体里被 `x[expr]` 动态索引过（R34）：渲染时打开键位
     /// `T & Record<string, any>`。只用于形参；证据只来自本函数体，不外推。
     pub widen_keys: bool,
@@ -630,6 +633,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     optional: docp.map(|d| d.optional).unwrap_or(false)
                         // 观测到少传：调用点最少只给 k 个实参，则第 k 个起的形参可省略
                         || self.arity.get(&name).is_some_and(|&k| idx >= k),
+                    has_default: default_expr.is_some(),
                     // 本函数体里被 `x[expr]` 动态索引：形参渲染时还要打开键位（R34）
                     widen_keys: indexed.contains(&pname),
                     unresolved_name: unresolved,
@@ -656,6 +660,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     nullable: false,
                     source: Source::Any,
                     optional: false,
+                    has_default: false,
                     widen_keys: false,
                     unresolved_name: false,
                     opaque_name: None,
@@ -766,6 +771,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
             nullable: ret_nullable,
             source: ret_src,
             optional: false,
+            has_default: false,
             widen_keys: false,
             unresolved_name: ret_unresolved,
             opaque_name: None,
@@ -1068,6 +1074,18 @@ mod tests {
         let (fns, _) = analyze_file("a.js", src, &ctx);
         assert!(fns[0].slots[0].optional, "`[x]` 应标 optional");
         assert!(!fns[0].slots[1].optional, "`y` 不是 optional");
+    }
+
+    /// R1′：形参带默认值时 `has_default` 必须为真，渲染层据此不发 `?`（`?` 与初值共存是 TS1015）。
+    #[test]
+    fn param_with_default_is_flagged() {
+        let src = "/**\n * @param {number|null} [seconds]\n */\nfunction f(seconds = null) {}\n";
+        let empty = BTreeSet::new();
+        let ctx = empty_ctx(&empty);
+        let (fns, _) = analyze_file("a.js", src, &ctx);
+        let s = &fns[0].slots[0];
+        assert!(s.optional, "`[seconds]` 应标 optional");
+        assert!(s.has_default, "`= null` 必须被记为有默认值");
     }
 
     /// R25：`{*}` / `{any}` 视为无声明（不是「作者显式写了 any」），来源必须是 Any（进债务）。

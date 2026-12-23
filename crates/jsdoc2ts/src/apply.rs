@@ -179,7 +179,13 @@ pub fn render(
             // R1：`@param {T} [x]` 的 `[x]` 是可省略形参，应发 `x?: T`。
             // 此前只有宿主桩路径（`scan_host_stubs`）用了 optional，函数定义渲染漏了，
             // 于是 `send531Msg(wxNum)` / `redisDel(keys)` 一族报 TS2345（`string|undefined` 传 `string`）。
-            let sep = if s.kind == SlotKind::Param && s.optional && !ty.contains("undefined") {
+            // R1′：形参自带默认值（`f(x = 1)`）时不能再发 `?` —— `?` 与初值共存是非法语法（TS1015），
+            // 且默认值本身就使实参可省略，语义等价。
+            let sep = if s.kind == SlotKind::Param
+                && s.optional
+                && !s.has_default
+                && !ty.contains("undefined")
+            {
                 "?: "
             } else {
                 ": "
