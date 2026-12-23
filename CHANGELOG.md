@@ -21,6 +21,12 @@
 
 ### Fixed
 
+- **`Object.entries/values/keys(<any>)` 的元素会被推成 `{}`**：`x` 是 `any` 时 TS 选
+  `entries<T>(o: {[s: string]: T})` 这个重载，`any` 让 `T` 退化成 `{}`，于是
+  `for (const [k, v] of Object.entries(x)) v.trim()` 报 TS2339「Property 'trim' does not exist on
+  type '{}'」。现在对「已判定为 any 型」的实参（形参 `any`/`unknown`/`Record<string, any>`，以及由它们
+  索引派生的局部变量）就地 cast 到 `Record<string, any>`，元素回到 `any`。`any` 断言成任何类型都合法，
+  不引入 TS2352；已知类型的实参（数组、具名形状）一律不动。语料 TS2339 -5。
 - **`?.` 不再冒充"已判空"**：`x?.y` 只对那一处访问容错，不再被记为"x 已容忍 null"的证据。
   早前 `if (resp?.err_msg) … else if (!resp.phone_access)` 里那个 `?.` 把整个 `resp` 判成已判空，
   else 分支上真实的解引用就漏插了 null 守卫（语料 `routes/69` 等）。`?.` 命中时是"值缺失"而非

@@ -284,6 +284,32 @@ pub fn render(
             text,
         });
     }
+    // ②′ `Object.entries/values/keys(<any>)`：元素会退化成 `{}`，在实参上就地 cast
+    let mut any_like: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for f in fns {
+        for s in &f.slots {
+            if s.kind != SlotKind::Param {
+                continue;
+            }
+            let t = sanitize(&s.ty, typedefs, opaque).render();
+            if t == "any" || t == "unknown" || t.contains("Record<string, any>") {
+                any_like.insert(s.name.clone());
+            }
+        }
+    }
+    let mut objiter = ObjIterScan {
+        any_like: &mut any_like,
+        out: Vec::new(),
+    };
+    objiter.visit_program(&ret.program);
+    for at in objiter.out {
+        annotations += 1;
+        edits.push(Edit {
+            start: at,
+            end: at,
+            text: " as Record<string, any>".to_string(),
+        });
+    }
     for (at, text) in empties {
         annotations += 1;
         edits.push(Edit {
@@ -484,6 +510,56 @@ impl<'a, 'b> Visit<'b> for ArrowScan<'a> {
             }
         }
         walk::walk_arrow_function_expression(self, it);
+    }
+}
+
+/// `Object.entries/values/keys(x)` 的元素类型陷阱。
+///
+/// `x` 是 `any` 时 TS 选 `entries<T>(o: {[s: string]: T})` 这个重载，
+/// `any` 让 `T` 退化成 `{}`：`for (const [k, v] of Object.entries(x)) v.trim()`
+/// 于是报 TS2339「Property 'trim' does not exist on type '{}'」。
+/// 在实参上就地 cast 到 `Record<string, any>`，元素回到 `any`。
+///
+/// 只对「已判定为 any 型」的变量下手：形参里 `any` / `unknown` / `Record<string, any>`，
+/// 以及由它们索引/取值派生的局部变量（`const a = p["k"]`）。
+/// `any` 断言成任何类型都合法，不会引入 TS2352。
+struct ObjIterScan<'a> {
+    any_like: &'a mut std::collections::BTreeSet<String>,
+    out: Vec<u32>,
+}
+
+impl<'a> Visit<'a> for ObjIterScan<'_> {
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let (BindingPattern::BindingIdentifier(bi), Some(init)) = (&it.id, &it.init) {
+            let root = match init {
+                Expression::StaticMemberExpression(m) => ident_name(&m.object),
+                Expression::ComputedMemberExpression(c) => ident_name(&c.object),
+                Expression::Identifier(id) => Some(id.name.as_str().to_string()),
+                _ => None,
+            };
+            if root.is_some_and(|r| self.any_like.contains(&r)) {
+                self.any_like.insert(bi.name.as_str().to_string());
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        let obj_iter = match &it.callee {
+            Expression::StaticMemberExpression(m) => {
+                ident_name(&m.object).is_some_and(|n| n == "Object")
+                    && matches!(m.property.name.as_str(), "entries" | "values" | "keys")
+            }
+            _ => false,
+        };
+        if obj_iter {
+            if let Some(Argument::Identifier(id)) = it.arguments.first() {
+                if self.any_like.contains(id.name.as_str()) {
+                    self.out.push(id.span.end);
+                }
+            }
+        }
+        walk::walk_call_expression(self, it);
     }
 }
 
@@ -2070,6 +2146,45 @@ mod tests {
         assert!(
             !out.contains("& Record<string, any>) {") && !out.contains(": Order & "),
             "签名不该再被交叉打开：{out}"
+        );
+    }
+
+    #[test]
+    fn object_entries_on_any_arg_casts_it() {
+        // `Object.entries(any)` 的元素会被 TS 推成 `{}`，`v.trim()` 于是报 TS2339。
+        // 实参就地 cast，元素回到 `any`。
+        let src = "/**\n * @param {Object} p\n */\nfunction f(p) {\n  const m = p[\"k\"];\n  for (const [k, v] of Object.entries(m)) { if (!v || v.trim() === \"\") { throw k; } }\n}\n";
+        let (fns, _) = slots::analyze_file(
+            "a.js",
+            src,
+            &slots::Ctx {
+                transport_fns: &Default::default(),
+                dsl_ctors: &Default::default(),
+            },
+        );
+        let out = render_for_test(src, "a.js", &fns);
+        assert!(
+            out.contains("Object.entries(m as Record<string, any>)"),
+            "any 实参应就地 cast：{out}"
+        );
+    }
+
+    #[test]
+    fn object_entries_on_typed_collection_not_cast() {
+        // 已知类型的实参不动：`Object.entries` 对数组/具名形状本来就成立
+        let src = "/**\n * @param {Array} list\n */\nfunction f(list) {\n  return Object.entries(list).length;\n}\n";
+        let (fns, _) = slots::analyze_file(
+            "a.js",
+            src,
+            &slots::Ctx {
+                transport_fns: &Default::default(),
+                dsl_ctors: &Default::default(),
+            },
+        );
+        let out = render_for_test(src, "a.js", &fns);
+        assert!(
+            !out.contains("as Record<string, any>)"),
+            "已知类型不该被 cast：{out}"
         );
     }
 
