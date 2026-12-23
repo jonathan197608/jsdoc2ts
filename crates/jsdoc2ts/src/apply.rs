@@ -1758,8 +1758,14 @@ fn render_optional(t: &crate::ty::Ty) -> String {
 
 /// `_types.d.ts` 里一个键节点：叶子带类型，分支是嵌套对象。
 enum Node {
+    /// 叶子。键尾 `[]` 已在 `insert_dotted` 里就地包成 `Array<T>`。
     Leaf { ty: String, opt: bool },
-    Obj(BTreeMap<String, Node>),
+    /// 嵌套对象。`arr` 表示这一层是数组：`a[].b` → `a: { b: … }[]`
+    /// （SDL 里 `[Facet!]` 这类列表，扁平路径本身表达不了，只能靠 `[]` 标）。
+    Obj {
+        fields: BTreeMap<String, Node>,
+        arr: bool,
+    },
 }
 
 impl Node {
@@ -1768,7 +1774,9 @@ impl Node {
     fn is_optional(&self) -> bool {
         match self {
             Node::Leaf { opt, .. } => *opt,
-            Node::Obj(inner) => !inner.is_empty() && inner.values().all(|n| n.is_optional()),
+            Node::Obj { fields, .. } => {
+                !fields.is_empty() && fields.values().all(|n| n.is_optional())
+            }
         }
     }
 }
@@ -1778,19 +1786,34 @@ fn insert_dotted(root: &mut BTreeMap<String, Node>, key: &str, opt: bool, ty: St
     let mut parts = key.split('.').filter(|p| !p.is_empty()).peekable();
     let mut cur = root;
     loop {
-        let Some(seg) = parts.next() else { return };
+        let Some(raw) = parts.next() else { return };
+        // `a[]` = 这一层是数组。扁平路径只有 `.`，表达不了 SDL 的 `[T!]`，
+        // 靠键尾这两个字符补上：`a[].b` → `a: { b: … }[]`。
+        let (seg, arr) = match raw.strip_suffix("[]") {
+            Some(stripped) => (stripped, true),
+            None => (raw, false),
+        };
         if parts.peek().is_none() {
+            let ty = if arr { format!("Array<{ty}>") } else { ty };
             cur.insert(seg.to_string(), Node::Leaf { ty, opt });
             return;
         }
-        let e = cur
-            .entry(seg.to_string())
-            .or_insert_with(|| Node::Obj(BTreeMap::new()));
-        if !matches!(e, Node::Obj(_)) {
-            *e = Node::Obj(BTreeMap::new());
+        let e = cur.entry(seg.to_string()).or_insert_with(|| Node::Obj {
+            fields: BTreeMap::new(),
+            arr,
+        });
+        if !matches!(e, Node::Obj { .. }) {
+            *e = Node::Obj {
+                fields: BTreeMap::new(),
+                arr,
+            };
         }
         match e {
-            Node::Obj(m) => cur = m,
+            Node::Obj { fields, arr: a } => {
+                // 任一处标了 `[]`，这一层就是数组（同一字段在不同路径里重复出现）
+                *a |= arr;
+                cur = fields;
+            }
             Node::Leaf { .. } => return,
         }
     }
@@ -1801,14 +1824,14 @@ fn render_nodes(s: &mut String, m: &BTreeMap<String, Node>, depth: usize) {
     for (k, v) in m {
         let key = crate::project::key(k);
         match v {
-            Node::Leaf { ty, opt } => {
+            Node::Leaf { ty, opt, .. } => {
                 let _ = writeln!(s, "{pad}{key}{}: {ty};", if *opt { "?" } else { "" });
             }
-            Node::Obj(inner) => {
+            Node::Obj { fields, arr } => {
                 let q = if v.is_optional() { "?" } else { "" };
                 let _ = writeln!(s, "{pad}{key}{q}: {{");
-                render_nodes(s, inner, depth + 1);
-                let _ = writeln!(s, "{pad}}};");
+                render_nodes(s, fields, depth + 1);
+                let _ = writeln!(s, "{pad}}}{};", if *arr { "[]" } else { "" });
             }
         }
     }
@@ -2307,6 +2330,34 @@ mod tests {
         assert!(out.contains("task_center_user_pk?: string;"), "{out}");
         assert!(out.contains("acc_name?: string;"), "{out}");
         assert!(!out.contains("string | null"), "{out}");
+    }
+
+    #[test]
+    fn dotted_path_with_brackets_marks_array() {
+        // 扁平路径只有 `.`，表达不了 SDL 的 `[Facet!]`：`a[].b` 必须落成 `a: { b: … }[]`，
+        // 否则代码里的 `a.length` / `a[0]` 全被当成"对对象取 length"。
+        let mut tree: BTreeMap<String, Node> = BTreeMap::new();
+        insert_dotted(&mut tree, "waybill.recv[].at", false, "string".to_string());
+        insert_dotted(
+            &mut tree,
+            "waybill.recv[].operator",
+            false,
+            "string".to_string(),
+        );
+        insert_dotted(&mut tree, "waybill.plain.at", false, "string".to_string());
+        let mut out = String::new();
+        render_nodes(&mut out, &tree, 1);
+        assert!(out.contains("}[];"), "{out}");
+        assert!(out.contains("recv: {"), "{out}");
+    }
+
+    #[test]
+    fn leaf_bracket_becomes_array_type() {
+        let mut tree: BTreeMap<String, Node> = BTreeMap::new();
+        insert_dotted(&mut tree, "tags[]", false, "string".to_string());
+        let mut out = String::new();
+        render_nodes(&mut out, &tree, 1);
+        assert!(out.contains("tags: Array<string>;"), "{out}");
     }
 
     #[test]

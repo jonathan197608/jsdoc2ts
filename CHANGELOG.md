@@ -19,6 +19,13 @@
   改为在每处 `x[expr]` 就地插 `(x as Record<string, any>)[k]`：签名保持原类型，调用点按真实契约走，
   cast 只落在确实被动态索引的位置，不外推成「这个函数里 x 随便索引」。
 
+### Added
+
+- **`@property` 扁平路径支持数组层标记 `[]`**。SDL 里 `[Facet!]` 这类列表在扁平路径（`a.b.c`）中表达不了，
+  于是 `OrderWaybill` 把 `distribution_abnormal_values` 写成了对象，代码里合法的 `.length` / `[0]` 全被判成
+  TS2339。现在键尾加 `[]` 即标数组：`a[].b` → `a: { b: … }[]`，`tags[]` → `Array<string>`；同一字段在
+  多条路径里出现时按位或取"是否数组"，不会互相覆盖。语料侧把 4 个 `_values` 前缀的 24 处路径补上 `[]`。
+
 ### Fixed
 
 - **两条 return 分支的键集不同，合并成全必填**：`@returns {*}` 走证据推断时，`return {data}` 与
