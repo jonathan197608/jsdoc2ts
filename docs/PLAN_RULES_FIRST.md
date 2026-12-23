@@ -214,6 +214,19 @@ R55′/R34 里"`const m = getMap()` 后被 `m[key]` 取用 → 发 `形状 & Rec
 
 抽样核对 SDL：`accept_complete_values: [Facet!]` —— 列表元素非空、但**列表本身可空**，投影发 `any[] | undefined` 是照契约来的。`create_patch.ts(935)` 直接 `orders.forEach(...)`、`routes/164.ts(90)` 的 `order: Record<string, any> | null` 首行就 `order.myself...`，都是**未判空即解引用**，属类型系统抓到的真实风险（`42配送异常.ts` 的 `iccids` 即已记录的 C2）。这批要动的是语料侧判空或契约声明，工具侧把它们抹平就是掩盖。
 
+**R8 局部（`let x;` 按赋值流定型）实测不可行，已回退**
+
+想法：`let access_num;` + 后续 `access_num = …` 同型 → 声明处补 `: T`，消掉 TS7034/7005（11 条）。两次实现都被指标否决：
+
+| 尝试 | 写法 | tsc.errors | 副作用 |
+| --- | --- | --- | --- |
+| ① 裸注解 | `let x: T;` | 295 → **330** | 新增 **TS2454 24 条** —— 带类型注解的 `let` 会启用 tsc 的"使用前赋值"检查，而隐式 any 不检查 |
+| ② 断言 | `let x!: T;` | 295 → **306** | TS2454 清零，但长尾反涨；`gen.colon_any` 2127 → **2161（+34）**，定型结果仍落进 any 家族 |
+
+同批还踩到一个必须记住的坑：扫描器递归进嵌套函数体，会让同一个 `let` 被内外两层各扫一遍，渲染出 `x: T: T`（4 处 TS1005/TS1011 语法崩）。局部扫描一律要覆写 `visit_function` / `visit_arrow_function_expression` 做"不跨界"。
+
+结论：`let x;` 这个写法本身就不适合投影侧补类型——补了要么触发 TS2454，要么只能落 any。正解在语料侧（给初值 `let x = null` / `let x = ""`，或在声明处写 `/** @type {T} */` 并同时给初值），属于改代码，需批。TS7034/7005 共 11 条、TS2538 共 4 条（索引键可能 undefined）一并归入语料侧清单。
+
 **产物与追踪**：`transpile` 的报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--write-back` 语义为"同时写回语料"，默认关闭。机械修复是流水线的一步，不单独暴露子命令。
 
 ## 5. 阶段 D：重跑语料，出真实缺口
