@@ -135,6 +135,10 @@ pub fn render(
         if f.kind == "arrow" {
             continue;
         }
+        // R1″：`?` 一旦出现，其后无默认值的形参也必须标 `?`（TS1016：
+        // 「A required parameter cannot follow an optional parameter」）。
+        // 语义不变——JS 少传就是 undefined，标 `?` 只是把这件事写进类型。
+        let mut q_seen = false;
         for s in &f.slots {
             if s.insert_at == 0 {
                 continue;
@@ -181,11 +185,16 @@ pub fn render(
             // 于是 `send531Msg(wxNum)` / `redisDel(keys)` 一族报 TS2345（`string|undefined` 传 `string`）。
             // R1′：形参自带默认值（`f(x = 1)`）时不能再发 `?` —— `?` 与初值共存是非法语法（TS1015），
             // 且默认值本身就使实参可省略，语义等价。
-            let sep = if s.kind == SlotKind::Param
+            let base_q = s.kind == SlotKind::Param
                 && s.optional
                 && !s.has_default
-                && !ty.contains("undefined")
-            {
+                && !ty.contains("undefined");
+            let mark_q = base_q
+                || (s.kind == SlotKind::Param
+                    && q_seen
+                    && !s.has_default
+                    && !ty.contains("undefined"));
+            let sep = if mark_q {
                 "?: "
             } else {
                 ": "
@@ -195,6 +204,9 @@ pub fn render(
                 end: s.insert_at,
                 text: format!("{sep}{ty}"),
             });
+            if s.kind == SlotKind::Param && (base_q || s.has_default) {
+                q_seen = true;
+            }
         }
     }
 

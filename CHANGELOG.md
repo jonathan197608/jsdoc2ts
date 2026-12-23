@@ -7,6 +7,9 @@
 
 ### Fixed
 
+- **`?` 形参之后的必填形参也标 `?`**（TS1016）。`f(wxNum?: string, message: string)` 是非法 TS
+  （「A required parameter cannot follow an optional parameter」）。语义不变 —— JS 少传就是
+  `undefined`，标 `?` 只是把这件事写进类型。
 - **构造器不再发返回类型注解**（TS1093）。`constructor(...): undefined {` 是非法语法。只丢 `Ret` 槽，
   形参槽与 `FnReport` 照发 —— 最初写成提前 `return`，整个构造器从 `fns` 里消失、形参注解跟着丢
   （TS7006 ×4），改成条件包裹后归零。
