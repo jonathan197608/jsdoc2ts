@@ -49,6 +49,25 @@ fn nested_generics() {
 }
 
 #[test]
+fn record_with_literal_union_value() {
+    // 值位置是字符串字面量联合时必须原样保留：降级成 `string` 会丢掉键白名单，
+    // `date[method]()` 这类动态取值立刻回退成 TS7053。
+    assert_eq!(
+        p("{Record<string, 'getFullYear'|'getMonth'>}").render(),
+        "Record<string, 'getFullYear'|'getMonth'>"
+    );
+    assert_eq!(
+        p("{Record<string, \"a\"|\"b\">}").render(),
+        "Record<string, \"a\"|\"b\">"
+    );
+    // 值位置是普通类型时仍走结构化路径，别被引号分支截走
+    assert_eq!(
+        p("{Record<string, Array<string>>}").render(),
+        "Record<string, string[]>"
+    );
+}
+
+#[test]
 fn inline_object_literal() {
     assert_eq!(
         p("{{a: string, b?: number}}").render(),

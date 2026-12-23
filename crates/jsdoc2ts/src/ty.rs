@@ -376,9 +376,22 @@ pub fn parse_jsdoc(raw: &str) -> Ty {
         return match head.as_str() {
             "Array" | "array" | "ReadonlyArray" => Ty::Array(Box::new(join_all(inner))),
             "Promise" | "Thenable" => join_all(inner),
-            "Record" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
-            "Object" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
-            "Map" => Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown))),
+            "Record" | "Object" | "Map" => {
+                // 值位置是字符串字面量联合（`Record<string, 'a'|'b'>`）时原样保留：
+                // 降级成 `string` 会丢掉键白名单，动态索引立刻回退成 TS7053
+                let parts = split_top(args, ',');
+                let key = parts.first().map(|s| s.trim()).unwrap_or("string");
+                let val = parts.get(1).map(|s| s.trim()).unwrap_or("");
+                if !val.is_empty() && (val.contains('\'') || val.contains('"')) {
+                    Ty::Named(format!(
+                        "Record<{}, {}>",
+                        if key.is_empty() { "string" } else { key },
+                        val
+                    ))
+                } else {
+                    Ty::Rec(Box::new(inner.get(1).cloned().unwrap_or(Ty::Unknown)))
+                }
+            }
             // `Set` 不是数组：发成 `T[]` 会丢 `.size`/`.add`/`.has`（TS2339），
             // 也把 `new Set(...)` 的返回值按数组对待。真类型比"像数组"更诚实。
             "Set" | "ReadonlySet" => Ty::Named(format!("Set<{}>", join_all(inner).render())),

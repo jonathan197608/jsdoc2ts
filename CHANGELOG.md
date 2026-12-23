@@ -7,6 +7,11 @@
 
 ### Fixed
 
+- **`Record<K, 'a'|'b'>` 的字面量联合原样保留**（TS7053）。此前 JSDoc 里的字符串字面量类型一律降级成
+  `string`，于是 `/** @type {Record<string, 'getFullYear'|'getMonth'>} */` 被投影成
+  `Record<string, string>`，`date[method]()`、`map[keyOfUnion]` 这类动态取值退回 TS7053。
+  现在值位置出现引号字面量时按原文发泛型串（`Ty::Named`），键白名单写进类型。
+  只影响 Record/Object/Map 的值位置，其它位置的旧降级行为保持不变。
 - **`?` 形参之后的必填形参也标 `?`**（TS1016）。`f(wxNum?: string, message: string)` 是非法 TS
   （「A required parameter cannot follow an optional parameter」）。语义不变 —— JS 少传就是
   `undefined`，标 `?` 只是把这件事写进类型。
