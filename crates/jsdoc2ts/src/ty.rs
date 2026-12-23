@@ -283,7 +283,13 @@ impl Ty {
                 if args.is_empty() && ret.is_unknown() {
                     return "(...args: any[]) => any".to_string();
                 }
-                let a: Vec<String> = args.iter().map(|x| x.render()).collect();
+                // TS 里 `(NumberCard, string) => any` 会被读成"参数名叫 NumberCard"，
+                // 于是报 TS7051「Parameter has a name but no type」。形参一律带占位名。
+                let a: Vec<String> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| format!("arg{i}: {}", x.render()))
+                    .collect();
                 format!("({}) => {}", a.join(", "), ret.render())
             }
             Ty::Union(xs) => {

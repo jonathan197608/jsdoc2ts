@@ -25,10 +25,10 @@ fn unknown_signature_function_is_callable() {
     // 发成 `() => any` 会让每个真实回调（如 verifyFuncTemplate(verify, req)）报 TS2345。
     assert_eq!(p("{Function}").render(), "(...args: any[]) => any");
     assert_eq!(p("{function}").render(), "(...args: any[]) => any");
-    // 带参签名仍按真实参数表发（`Fn` 的普通路径不受影响）。
+    // 带参签名仍按真实参数表发，形参补占位名（`(string)` 会被 TS 读成参数名）。
     assert_eq!(
         Ty::Fn(vec![Ty::Str], Box::new(Ty::Unknown)).render(),
-        "(string) => any"
+        "(arg0: string) => any"
     );
 }
 
@@ -144,19 +144,20 @@ fn prefix_nullable_and_bracket_array() {
 
 #[test]
 fn function_signature_with_param_names() {
-    // Closure 风格的形参名要在顶层冒号处切开，只取类型侧
+    // Closure 风格的形参名要在顶层冒号处切开，只取类型侧；
+    // 渲染时补占位名 argN：TS 把 `(NumberCard, string)` 读成参数名 → TS7051
     assert_eq!(
         p("{function(numberCard:NumberCard, phoneType:String)}").render(),
-        "(NumberCard, string) => any"
+        "(arg0: NumberCard, arg1: string) => any"
     );
     assert_eq!(
         p("{function(a: string): boolean}").render(),
-        "(string) => boolean"
+        "(arg0: string) => boolean"
     );
     // 对象类型自带冒号时不能被当形参名
     assert_eq!(
         p("{function(cfg: {a: string})}").render(),
-        "({ a: string }) => any"
+        "(arg0: { a: string }) => any"
     );
 }
 

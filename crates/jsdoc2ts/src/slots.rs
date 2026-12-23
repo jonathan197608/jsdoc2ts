@@ -541,6 +541,8 @@ struct FnCollector<'c, 'a> {
     arity: &'c BTreeMap<String, usize>,
     /// 文件级 `@typedef` 表（R3 路径解析的字段来源）
     typedefs: &'c BTreeMap<String, Ty>,
+    /// 构造器函数体 span.start（R1′：构造器不发 `: T` 返回注解，TS1093）
+    ctor_spans: BTreeSet<u32>,
     out: Vec<FnReport>,
 }
 
@@ -762,23 +764,28 @@ impl<'c, 'a> FnCollector<'c, 'a> {
             (None, Some(e)) => e.span().start,
             _ => 0,
         };
-        slots.push(Slot {
-            kind: SlotKind::Ret,
-            name: "$ret".to_string(),
-            ty: ret_ty,
-            declared: ret_declared,
-            evidence: ret_evidence,
-            nullable: ret_nullable,
-            source: ret_src,
-            optional: false,
-            has_default: false,
-            widen_keys: false,
-            unresolved_name: ret_unresolved,
-            opaque_name: None,
-            malformed_type: None,
-            insert_at: ret_ins,
-            insert_before: true,
-        });
+        // 构造器不能带返回类型注解（TS1093）：`constructor(...): undefined {` 是非法语法。
+        // 只丢 Ret 槽，形参槽与函数本身照发——提前 return 会让整个函数从 fns 里消失，
+        // 形参注解会连带丢失（TS7006 ×4）。
+        if !self.ctor_spans.contains(&span.start) {
+            slots.push(Slot {
+                kind: SlotKind::Ret,
+                name: "$ret".to_string(),
+                ty: ret_ty,
+                declared: ret_declared,
+                evidence: ret_evidence,
+                nullable: ret_nullable,
+                source: ret_src,
+                optional: false,
+                has_default: false,
+                widen_keys: false,
+                unresolved_name: ret_unresolved,
+                opaque_name: None,
+                malformed_type: None,
+                insert_at: ret_ins,
+                insert_before: true,
+            });
+        }
 
         self.out.push(FnReport {
             file: String::new(),
@@ -884,6 +891,13 @@ impl<'c, 'a> Visit<'a> for FnCollector<'c, 'a> {
             None,
         );
         walk::walk_function(self, it, flags);
+    }
+
+    fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
+        if it.kind == MethodDefinitionKind::Constructor {
+            self.ctor_spans.insert(it.value.span.start);
+        }
+        walk::walk_method_definition(self, it);
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
@@ -1030,6 +1044,7 @@ pub fn analyze_file(
         ctx,
         arity: &ar.out,
         typedefs: &typedefs,
+        ctor_spans: BTreeSet::new(),
         out: Vec::new(),
     };
     c.visit_program(&ret.program);
@@ -1179,3 +1194,4 @@ mod tests {
         );
     }
 }
+

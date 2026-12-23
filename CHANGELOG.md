@@ -7,6 +7,12 @@
 
 ### Fixed
 
+- **构造器不再发返回类型注解**（TS1093）。`constructor(...): undefined {` 是非法语法。只丢 `Ret` 槽，
+  形参槽与 `FnReport` 照发 —— 最初写成提前 `return`，整个构造器从 `fns` 里消失、形参注解跟着丢
+  （TS7006 ×4），改成条件包裹后归零。
+- **JSDoc 回调签名的形参补占位名**（TS7051）。`{function(NumberCard,string)}` 曾渲染成
+  `(NumberCard, string) => any`，TS 把 `NumberCard` 读成参数名 → `Parameter has a name but no type`。
+  现在发 `(arg0: NumberCard, arg1: string) => any`。
 - **R1′：形参带默认值时不发 `?`**。`@param {number|null} [seconds]` 配 `f(seconds = null)` 曾投影成
   `seconds?: number | null = null`，`?` 与初值共存是非法 TS（TS1015，4 处）。`Slot` 增 `has_default`，
   `?` 仅在 `optional && !has_default` 时发；默认值本身已使实参可省略，语义等价。`tsc.errors` 299 → **295**。
