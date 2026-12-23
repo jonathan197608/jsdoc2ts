@@ -21,6 +21,10 @@
 
 ### Fixed
 
+- **`_types.d.ts` 里全可选子字段的嵌套容器不带 `?`**：`@property {string} [taskInfo.total]` 只让叶子可选，
+  容器 `taskInfo` 仍渲染成必填，于是外部 HTTP 请求体（`Record<string, any>`）传进来报 TS2741「缺 taskInfo」。
+  现在"子字段全可选的容器"本身也渲染成 `taskInfo?: {…}`；有任何必填子字段的容器保持必填。
+  实测 4 条 TS2741 清零（`routes/25`、`5`、`6`、`71` 的 `AINotifyParams`），无新增。
 - **R34′ 误把原始值的数字索引当成「把形参当 map」**：`routes/100` 的 `code[10] !== '2'`（`code` 是
   `string`）被插成 `(code as Record<string, any>)[10]`，反而造出 TS2352「string 与 Record 无重叠」。
   `string`/`number`/`boolean` 上的数字索引本来就合法（返回对应原始值），cast 条件里排除掉。

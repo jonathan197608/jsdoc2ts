@@ -1762,6 +1762,17 @@ enum Node {
     Obj(BTreeMap<String, Node>),
 }
 
+impl Node {
+    /// 该字段是否可以缺席：叶子看 `opt`；嵌套对象在**所有**子字段都可选时才可缺席
+    /// （`@property {string} [taskInfo.total]` 全可选的容器，本身就表示"可能不传这个容器"）。
+    fn is_optional(&self) -> bool {
+        match self {
+            Node::Leaf { opt, .. } => *opt,
+            Node::Obj(inner) => !inner.is_empty() && inner.values().all(|n| n.is_optional()),
+        }
+    }
+}
+
 /// 按 `.` 切开的键插进树里（`profile.name` → `profile: { name }`）。
 fn insert_dotted(root: &mut BTreeMap<String, Node>, key: &str, opt: bool, ty: String) {
     let mut parts = key.split('.').filter(|p| !p.is_empty()).peekable();
@@ -1794,7 +1805,8 @@ fn render_nodes(s: &mut String, m: &BTreeMap<String, Node>, depth: usize) {
                 let _ = writeln!(s, "{pad}{key}{}: {ty};", if *opt { "?" } else { "" });
             }
             Node::Obj(inner) => {
-                let _ = writeln!(s, "{pad}{key}: {{");
+                let q = if v.is_optional() { "?" } else { "" };
+                let _ = writeln!(s, "{pad}{key}{q}: {{");
                 render_nodes(s, inner, depth + 1);
                 let _ = writeln!(s, "{pad}}};");
             }
@@ -2295,6 +2307,48 @@ mod tests {
         assert!(out.contains("task_center_user_pk?: string;"), "{out}");
         assert!(out.contains("acc_name?: string;"), "{out}");
         assert!(!out.contains("string | null"), "{out}");
+    }
+
+    #[test]
+    fn nested_object_with_all_optional_children_is_optional() {
+        // `@property {string} [taskInfo.total]` 全可选的容器：容器本身也应可缺席，
+        // 否则 `Record<string, any>` 实参（外部 HTTP 请求体）过不了 arity/形状检查。
+        let src = "/**\n\
+                   * @typedef AINotifyParams\n\
+                   * @type {object}\n\
+                   * @property {string} [appid]\n\
+                   * @property {string} [taskInfo.name]\n\
+                   * @property {string} [taskInfo.seqNo]\n\
+                   * @property {string} top\n\
+                   */\n\
+                   function f() {}\n";
+        let docs = crate::jsdoc::scan(src);
+        let mut typedefs: BTreeMap<String, crate::ty::Ty> = BTreeMap::new();
+        for d in &docs {
+            for (k, v) in &d.typedefs {
+                typedefs.insert(k.clone(), v.clone());
+            }
+        }
+        let out = render_types_dts(&typedefs, &Default::default());
+        assert!(out.contains("taskInfo?: {"), "{out}");
+        assert!(out.contains("name?: string;"), "{out}");
+        // 必填叶子让容器保持必填（不能因为"有可选子字段"就把容器放松）
+        let src2 = "/**\n\
+                    * @typedef P\n\
+                    * @type {object}\n\
+                    * @property {string} [a.b]\n\
+                    * @property {string} a.c\n\
+                    */\n\
+                    function g() {}\n";
+        let mut t2: BTreeMap<String, crate::ty::Ty> = BTreeMap::new();
+        for d in &crate::jsdoc::scan(src2) {
+            for (k, v) in &d.typedefs {
+                t2.insert(k.clone(), v.clone());
+            }
+        }
+        let out2 = render_types_dts(&t2, &Default::default());
+        assert!(out2.contains("a: {"), "{out2}");
+        assert!(!out2.contains("a?: {"), "{out2}");
     }
 
     fn parse_js(src: &str) -> &'static oxc_ast::ast::Program<'static> {
