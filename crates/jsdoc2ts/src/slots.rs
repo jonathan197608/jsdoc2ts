@@ -78,9 +78,13 @@ pub struct Slot {
     /// 形参带默认值（`f(x = 1)`）。`?` 与 `= 初值` 不能共存（TS1015），
     /// 渲染时必须让位：默认值本身已经使实参可省略。
     pub has_default: bool,
-    /// 该槽在本函数体里被 `x[expr]` 动态索引过（R34）：渲染时打开键位
-    /// `T & Record<string, any>`。只用于形参；证据只来自本函数体，不外推。
+    /// 该槽在本函数体里被 `x[expr]` 动态索引过（R34）。旧行为是渲染时打开键位
+    /// `T & Record<string, any>`，但交叉类型要求两侧同时满足，`Order`、`Record` 都赋不进去，
+    /// 调用点会成片 TS2345（R34′ 改法见 `index_spans`）。此字段只作诊断留档。
     pub widen_keys: bool,
+    /// R34′：本函数体内 `x[expr]` 里 `x` 的每个出现位置。渲染时在这些位置就地插入
+    /// `(x as Record<string, any>)`，签名保持原类型——交叉不变形，索引也放行。
+    pub index_spans: Vec<Span>,
     /// JSDoc 声明了但名字解析不了（Named 且无 @typedef）
     pub unresolved_name: bool,
     /// JSDoc 声明的是 `[types] opaque` 里的业务类型：原名留档，类型按 AnyObj 处理
@@ -626,14 +630,17 @@ impl<'a> Visit<'a> for CallArityScan {
 /// 语料里 `for (const k in order) order[k]` 是常见写法，而 `@param {Order}` 是固定形状，
 /// 两者冲突就报 TS7053；打开键位（`Order & Record<string, any>`）是唯一不丢原形状的解。
 struct LocalIndexScan<'a> {
-    out: &'a mut BTreeSet<String>,
+    out: &'a mut BTreeMap<String, Vec<Span>>,
 }
 
 impl<'a> Visit<'a> for LocalIndexScan<'_> {
     fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
         if it.is_computed() {
             if let Expression::Identifier(id) = it.object() {
-                self.out.insert(id.name.as_str().to_string());
+                self.out
+                    .entry(id.name.as_str().to_string())
+                    .or_default()
+                    .push(it.object().span());
             }
         }
         walk::walk_member_expression(self, it);
@@ -671,10 +678,13 @@ impl<'c, 'a> FnCollector<'c, 'a> {
         // R1/R3：名字环境。形参类型先注入（契约在前），局部绑定由 return 收集器按顺序补。
         let mut scope = Scope::new(self.typedefs);
 
-        // R34：本函数体内被 `x[expr]` 动态索引的形参 → 渲染时打开键位
-        let mut indexed: BTreeSet<String> = BTreeSet::new();
+        // R34′：本函数体内被 `x[expr]` 动态索引的形参 → 记下每个索引点，渲染时就地 cast
+        let mut index_sites: BTreeMap<String, Vec<Span>> = BTreeMap::new();
         if let Some(b) = block {
-            LocalIndexScan { out: &mut indexed }.visit_function_body(b);
+            LocalIndexScan {
+                out: &mut index_sites,
+            }
+            .visit_function_body(b);
         }
         // R62′：形参是否可空，以体内用法为准（JSDoc 只给形状）
         let mut param_null = ParamNullScan::default();
@@ -764,7 +774,8 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                         || self.arity.get(&name).is_some_and(|&k| idx >= k),
                     has_default: default_expr.is_some(),
                     // 本函数体里被 `x[expr]` 动态索引：形参渲染时还要打开键位（R34）
-                    widen_keys: indexed.contains(&pname),
+                    widen_keys: index_sites.contains_key(&pname),
+                    index_spans: index_sites.get(&pname).cloned().unwrap_or_default(),
                     unresolved_name: unresolved,
                     opaque_name: None,
                     malformed_type: None,
@@ -791,6 +802,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                     optional: false,
                     has_default: false,
                     widen_keys: false,
+                    index_spans: Vec::new(),
                     unresolved_name: false,
                     opaque_name: None,
                     malformed_type: None,
@@ -910,6 +922,7 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                 optional: false,
                 has_default: false,
                 widen_keys: false,
+                index_spans: Vec::new(),
                 unresolved_name: ret_unresolved,
                 opaque_name: None,
                 malformed_type: None,

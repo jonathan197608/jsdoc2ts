@@ -147,19 +147,33 @@ pub fn render(
             let mut ty = ty_ty.render();
             // R34：形参在本函数体内被 `x[expr]` 动态索引过 → 打开键位。
             // 断言只加在**声明**上（纯类型信息，不动逻辑），原形状一字不改地保留在交叉里。
+            // R34′：形参声明不再「打开键位」。`Order & Record<string, any>` 要求两侧同时满足，
+            // 调用点传 `Order` 或裸 `Record` 都报 TS2345（app 层 10 条同源）。改为在体内每个
+            // `x[k]` 就地 cast：签名保持原类型，索引照旧放行；cast 只落在确实被动态索引的那几处，
+            // 不外推成「这个函数里 x 随便索引」。
             if s.kind == SlotKind::Param
-                && s.widen_keys
+                && !s.index_spans.is_empty()
                 && ty != "any"
                 && ty != "unknown"
                 && ty != "{}"
                 && !ty.contains("Record<string, any>")
-                && !ty.contains('&')
-                // 数组本来就能被索引（数字键），加索引签名只会让 `string[]` 之类传不进来
+                // 数组本来就能被索引（数字键），cast 到 Record 反而把元素类型擦掉
                 && !ty.starts_with('[')
                 && !ty.starts_with("Array<")
                 && !ty.ends_with("[]")
             {
-                ty = widen_param_keys(&ty);
+                for sp in &s.index_spans {
+                    edits.push(Edit {
+                        start: sp.start,
+                        end: sp.start,
+                        text: "(".to_string(),
+                    });
+                    edits.push(Edit {
+                        start: sp.end,
+                        end: sp.end,
+                        text: " as Record<string, any>)".to_string(),
+                    });
+                }
             }
             if s.kind == SlotKind::Ret && transport.contains(&f.name) {
                 // 传输边界不做类型：`graphql()` 的返回形状由 L4 在每个调用点投影，
@@ -1483,34 +1497,6 @@ fn exported_names(src: &str) -> Vec<String> {
     out
 }
 
-/// R34：给形参类型打开键位（函数体内有 `x[expr]` 动态索引）。
-/// 可空分支只对非空部分加交叉：`(A | null) & Record` 会把 null 交叉成 never，
-/// 反而让原本合法的 `f(code, null)` 报 TS2345。
-fn widen_param_keys(ty: &str) -> String {
-    let mut parts: Vec<&str> = ty.trim_matches(['(', ')']).split(" | ").collect();
-    let mut nullish: Vec<&str> = Vec::new();
-    parts.retain(|p| {
-        let p = p.trim();
-        if p == "null" || p == "undefined" {
-            nullish.push(p);
-            false
-        } else {
-            true
-        }
-    });
-    let core = parts.join(" | ");
-    let core = if parts.len() > 1 {
-        format!("({core})")
-    } else {
-        core
-    };
-    if nullish.is_empty() {
-        format!("({core} & Record<string, any>)")
-    } else {
-        format!("(({core} & Record<string, any>) | {})", nullish.join(" | "))
-    }
-}
-
 /// 把不能作为 TS 类型名的 `Named` 洗成 `Record<string, any>`，并让 `opaque` 类型也落到 AnyObj。
 /// apply 直接读原始槽（没跑 analyze 的具名消解），这一步是它自己的守卫。
 fn sanitize(
@@ -2062,15 +2048,29 @@ const _: fn(SlotKind, Source) = |_, _| {};
 mod tests {
     use super::*;
 
+    /// R34′：形参被 `x[expr]` 动态索引时，不再把签名改成 `T & Record<string, any>`
+    /// （交叉要求两侧同时满足，调用点传 `Order`/裸 `Record` 都报 TS2345），
+    /// 改为在索引点就地 cast——签名不动，索引照旧放行。
     #[test]
-    fn widen_keeps_nullish_outside_intersection() {
-        // `(A | null) & Record<string, any>` 会把 null 交叉成 never，
-        // `f(code, null)` 这类原本合法的调用会报 TS2345
-        assert_eq!(
-            widen_param_keys("Order | null"),
-            "((Order & Record<string, any>) | null)"
+    fn index_site_casts_instead_of_widening_param() {
+        let src = "/**\n * @param {Order} o\n */\nfunction f(o) { return o[k]; }\n";
+        let (fns, _) = slots::analyze_file(
+            "a.js",
+            src,
+            &slots::Ctx {
+                transport_fns: &Default::default(),
+                dsl_ctors: &Default::default(),
+            },
         );
-        assert_eq!(widen_param_keys("Order"), "(Order & Record<string, any>)");
+        let out = render_for_test(src, "a.js", &fns);
+        assert!(
+            out.contains("(o as Record<string, any>)[k]"),
+            "索引点应就地 cast：{out}"
+        );
+        assert!(
+            !out.contains("& Record<string, any>) {") && !out.contains(": Order & "),
+            "签名不该再被交叉打开：{out}"
+        );
     }
 
     #[test]
