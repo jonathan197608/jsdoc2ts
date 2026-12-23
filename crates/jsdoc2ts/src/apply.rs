@@ -194,11 +194,7 @@ pub fn render(
                     && q_seen
                     && !s.has_default
                     && !ty.contains("undefined"));
-            let sep = if mark_q {
-                "?: "
-            } else {
-                ": "
-            };
+            let sep = if mark_q { "?: " } else { ": " };
             edits.push(Edit {
                 start: s.insert_at,
                 end: s.insert_at,
