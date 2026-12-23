@@ -76,6 +76,10 @@ pub struct Apply {
     /// 参数/返回类型取自 `@param` / `@return`。用于自动覆盖语料的 Rust 宿主函数清单。
     #[serde(default)]
     pub host_decl: Option<String>,
+    /// 值型宿主全局：语料里当值用（不在调用位置）的全局名。
+    /// 它们同样由宿主注入，但 `_host.ts` 里要声明成变量而不是函数。
+    #[serde(default)]
+    pub host_values: Vec<String>,
 }
 
 impl Default for Apply {
@@ -84,6 +88,7 @@ impl Default for Apply {
             out: default_out(),
             host_globals: default_host_globals(),
             host_decl: None,
+            host_values: Vec::new(),
         }
     }
 }

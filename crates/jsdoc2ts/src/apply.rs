@@ -1520,7 +1520,16 @@ fn render_host(cfg: &Apply, root: &Path) -> String {
         Some(rel) => parse_host_decl(&root.join(rel)),
         None => Vec::new(),
     };
+    // 值型全局（如 `isPreview` 是布尔）不能按函数声明，否则 `x ? a : b` 恒真（TS2774）
+    let values: Vec<(String, String)> = cfg
+        .host_values
+        .iter()
+        .map(|v| (v.clone(), value_ty(v).to_string()))
+        .collect();
     for g in &cfg.host_globals {
+        if values.iter().any(|(n, _)| n == g) {
+            continue;
+        }
         if !fns.iter().any(|f| &f.name == g) {
             let ret = match g.as_str() {
                 "uuid" | "code" => "string",
@@ -1551,6 +1560,9 @@ fn render_host(cfg: &Apply, root: &Path) -> String {
         };
         let _ = writeln!(s, "  var {}: ({}) => {};", f.name, sig, f.ret);
     }
+    for (n, t) in &values {
+        let _ = writeln!(s, "  var {n}: {t};");
+    }
     s.push_str("}\n\nexport {};\n\n");
     s.push_str("const g = globalThis as any;\n");
     for f in &fns {
@@ -1560,7 +1572,22 @@ fn render_host(cfg: &Apply, root: &Path) -> String {
             f.name, f.name
         );
     }
+    // 值型全局同样「未注入即报错」：用 getter 兜底，读取时抛，写入由宿主覆盖
+    for (n, _) in &values {
+        let _ = writeln!(
+            s,
+            "if (!Object.prototype.hasOwnProperty.call(g, \"{n}\")) {{\n  Object.defineProperty(g, \"{n}\", {{ configurable: true, get() {{ throw new Error(\"{n} 未由宿主注入\"); }} }});\n}}"
+        );
+    }
     s
+}
+
+/// 值型宿主全局的 TS 类型。只覆盖已知的值型全局，其余按 `any` 兜底。
+fn value_ty(name: &str) -> &'static str {
+    match name {
+        "isPreview" => "boolean",
+        _ => "any",
+    }
 }
 
 /// 从源码里认顶层导出名（只认 `export [async] function|const|let|class NAME` 与 `export default`）。
@@ -2216,6 +2243,42 @@ const _: fn(SlotKind, Source) = |_, _| {};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 值型宿主全局（`isPreview` 是布尔）不能按函数声明，
+    /// 否则语料里 `isPreview ? a : b` 会被 TS 判成恒真（TS2774）。
+    #[test]
+    fn host_values_declared_as_variables_not_functions() {
+        let cfg = Apply {
+            host_values: vec!["isPreview".to_string()],
+            ..Apply::default()
+        };
+        let out = render_host(&cfg, Path::new("."));
+        assert!(
+            out.contains("var isPreview: boolean;"),
+            "值型全局应声明成变量：{out}"
+        );
+        assert!(
+            !out.contains("var isPreview: ("),
+            "值型全局不该是函数签名：{out}"
+        );
+        assert!(
+            !out.contains("g.isPreview ??="),
+            "值型全局不该走函数桩：{out}"
+        );
+        assert!(
+            out.contains("hasOwnProperty.call(g, \"isPreview\")"),
+            "值型全局要有未注入即报错的兜底：{out}"
+        );
+    }
+
+    /// 未列入 `host_values` 的仍是函数，语义不变。
+    #[test]
+    fn host_globals_stay_functions() {
+        let cfg = Apply::default();
+        let out = render_host(&cfg, Path::new("."));
+        assert!(out.contains("var debug: ("), "{out}");
+        assert!(out.contains("g.debug ??="), "{out}");
+    }
 
     /// R34′：形参被 `x[expr]` 动态索引时，不再把签名改成 `T & Record<string, any>`
     /// （交叉要求两侧同时满足，调用点传 `Order`/裸 `Record` 都报 TS2345），

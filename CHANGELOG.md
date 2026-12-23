@@ -15,14 +15,20 @@
   语料 tsc 235 → 234（TS18047 -1），无新增错误。
 - **R34′：动态索引改成就地 cast，不再「打开键位」**。形参在函数体里被 `x[expr]` 索引时，旧做法是把
   签名改写成 `T & Record<string, any>`。交叉类型要求两侧同时满足，调用点传 `Order` 或裸 `Record`
-  都不可赋——app 层 10 条 TS2345/TS2740 全出自这一个机制（`makeMultiStepOrderModification` 一族）。
+  都不可赋——app 层 10 条 TS2345/TS2740 全出自这一个机制（同一族的多个跨模块组装函数）。
   改为在每处 `x[expr]` 就地插 `(x as Record<string, any>)[k]`：签名保持原类型，调用点按真实契约走，
   cast 只落在确实被动态索引的位置，不外推成「这个函数里 x 随便索引」。
 
 ### Added
 
+- **`apply.host_values`：值型宿主全局**。`host_globals` 过去一律按函数声明（`var isPreview: (..._args: any[]) => boolean`），
+  语料里当布尔值用的全局（`isPreview ? a : b`）因此被 TS 判成「条件恒真」（TS2774）。新增 `host_values`
+  列出值型全局：`_host.ts` 里声明成 `var isPreview: boolean`，未注入时用 `Object.defineProperty` 的 getter
+  抛错（与函数桩的「未注入即报错」语义一致），不进函数桩。类型按内置表（`isPreview` → `boolean`，其余 `any`）。
+  语料 app 层 TS2774 -2，无新增错误。
+
 - **`@property` 扁平路径支持数组层标记 `[]`**。SDL 里 `[Facet!]` 这类列表在扁平路径（`a.b.c`）中表达不了，
-  于是 `OrderWaybill` 把 `distribution_abnormal_values` 写成了对象，代码里合法的 `.length` / `[0]` 全被判成
+  于是某个扁平 typedef 把对应的列表字段写成了对象，代码里合法的 `.length` / `[0]` 全被判成
   TS2339。现在键尾加 `[]` 即标数组：`a[].b` → `a: { b: … }[]`，`tags[]` → `Array<string>`；同一字段在
   多条路径里出现时按位或取"是否数组"，不会互相覆盖。语料侧把 4 个 `_values` 前缀的 24 处路径补上 `[]`。
 
