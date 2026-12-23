@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **表达式级 JSDoc cast 投影**：`return /** @type {X} */ (resp)` → `return (resp as unknown as X)`。
+  用于「实现返回的是外部接口的裸 `Record`／动态拼装对象，而对外契约是具体形状」这类契约冲突：
+  把信任点显式写在代码上，既不用 `any` 兜底，也不放宽 `@returns`。双重断言是必须的 ——
+  `.ts` 的 `as T` 带 overlap 检查（`Java` → 具体形状会报 TS2352），JSDoc cast 本身不检查。
+  括号匹配跳过字符串、模板串（含 `${}`）与注释。
+
 ### Fixed
 
 - **`Record<K, 'a'|'b'>` 的字面量联合原样保留**（TS7053）。此前 JSDoc 里的字符串字面量类型一律降级成

@@ -405,6 +405,35 @@ pub fn render(
         }
     }
 
+    // 表达式级 JSDoc cast：`/** @type {T} */ (expr)` → `(expr as T)`。
+    // 注释本身已由 ③ 段删掉，这里只把「我说了算的类型」写进表达式末尾。
+    // 用途：函数实现返回的其实是 `Record<string, any>`（外部接口透传/动态拼装），
+    // 而对外契约是具体形状——把信任点显式记在代码上，别用 any 兜底，也别放宽契约。
+    for d in docs.iter() {
+        let Some(ty) = &d.var_type else { continue };
+        let tail = &src[d.end as usize..];
+        let trimmed = tail.trim_start();
+        if !trimmed.starts_with('(') {
+            continue;
+        }
+        let open = d.end as usize + (tail.len() - trimmed.len());
+        let Some(close) = find_matching_paren(src, open) else {
+            continue;
+        };
+        if close <= open + 1 {
+            continue;
+        }
+        let ty_text = sanitize(ty, typedefs, opaque).render();
+        annotations += 1;
+        edits.push(Edit {
+            start: close as u32,
+            end: close as u32,
+            // JSDoc cast 本身是无条件断言，`.ts` 里的 `as T` 却带 overlap 检查
+            // （`Java` → 具体形状会报 TS2352）。双重断言才等价于「我说的算」。
+            text: format!(" as unknown as {ty_text}"),
+        });
+    }
+
     let out = apply_edits(src, edits);
     (
         out,
@@ -510,6 +539,109 @@ impl<'a> Visit<'a> for ImportScan {
         self.out.push(((src.span.start, src.span.end), v));
         walk::walk_export_from_declaration(self, it);
     }
+}
+
+/// 从 `open`（必须是 `(`）起找配对的 `)`，跳过字符串、模板串（含 `${}`）与注释。
+/// JSDoc cast 的括号匹配用：只认括号结构，不解析表达式内容。
+fn find_matching_paren(src: &str, open: usize) -> Option<usize> {
+    let b = src.as_bytes();
+    if b.get(open) != Some(&b'(') {
+        return None;
+    }
+    let mut i = open + 1;
+    let mut depth = 1i32;
+    while i < b.len() {
+        match b[i] {
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            b'\'' | b'"' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'`' => i = skip_template(src, i)?,
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(b.len());
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// 从反引号处跳过整个模板串（含 `${...}` 里可能出现的引号、括号与嵌套模板）。
+fn skip_template(src: &str, start: usize) -> Option<usize> {
+    let b = src.as_bytes();
+    let mut i = start + 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'`' => return Some(i + 1),
+            b'$' if b.get(i + 1) == Some(&b'{') => {
+                i += 2;
+                let mut d = 1i32;
+                while i < b.len() && d > 0 {
+                    match b[i] {
+                        b'{' => {
+                            d += 1;
+                            i += 1;
+                        }
+                        b'}' => {
+                            d -= 1;
+                            i += 1;
+                        }
+                        b'\'' | b'"' => {
+                            let q = b[i];
+                            i += 1;
+                            while i < b.len() {
+                                if b[i] == b'\\' {
+                                    i += 2;
+                                    continue;
+                                }
+                                if b[i] == q {
+                                    i += 1;
+                                    break;
+                                }
+                                i += 1;
+                            }
+                        }
+                        b'`' => i = skip_template(src, i)?,
+                        _ => i += 1,
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 /// `routes/72.js` + `js/lib_a.js` → `../js/lib_a`
@@ -1941,6 +2073,43 @@ mod tests {
         assert!(text.contains("function ident<T>(obj: T)"), "{text}");
         assert!(text.contains(": T"), "返回类型要保住 T: {text}");
         assert!(!text.contains(": any"), "T 不能被当 any: {text}");
+    }
+
+    #[test]
+    fn jsdoc_cast_becomes_as_expression() {
+        // 表达式级 JSDoc cast：实现返回 `Record<string, any>`，对外契约是具体形状时，
+        // 把信任点写进代码（`(resp as X)`），既不用 any 兜底，也不放宽 @returns。
+        let src = "/**\n * @param {string} a\n * @returns {GZCTPayResp}\n */\nfunction f(a) {\n  const resp = golang(\"x\", {});\n  return /** @type {GZCTPayResp} */ (resp);\n}\n";
+        let fns = crate::slots::analyze_file(
+            "a.js",
+            src,
+            &crate::slots::Ctx {
+                transport_fns: &Default::default(),
+                dsl_ctors: &Default::default(),
+            },
+        )
+        .0;
+        let (text, ..) = render(
+            "a.js",
+            src,
+            &fns,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            None,
+        );
+        assert!(text.contains("(resp as unknown as GZCTPayResp)"), "{text}");
+        assert!(!text.contains("@type"), "cast 注释本身要被吃掉: {text}");
+    }
+
+    #[test]
+    fn cast_paren_matcher_skips_strings_and_templates() {
+        let s = r#"(a + ")" + `t${ f(")") }` + b)"#;
+        let close = find_matching_paren(s, 0).expect("括号要能配平");
+        assert_eq!(close, s.len() - 1, "字符串/模板串里的括号不能算数");
+        assert!(find_matching_paren("(unterminated", 0).is_none());
     }
 
     #[test]
