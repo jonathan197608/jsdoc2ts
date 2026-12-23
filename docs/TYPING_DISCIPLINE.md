@@ -98,7 +98,7 @@ tsc 清不了零的文件保持 `.js`（`.js + allowJs:true + checkJs:false`）�
 | R31 | 缺陷口径与互斥 | ✅ | 🔶 | `decl_covers` 按**类型类别**判声明是否覆盖证据（不比对象形状），超出记 `jsdoc_mismatch`；`value_conflicts` 未产 |
 | R32 | 错误模型 | ✅ | ⛔ | 由 R42′ 取代 |
 | R33 | 可选链供形状 | ✅ | 🔶 | `ChainExpression` 已解成员路径，尚未把形状回供给根槽 |
-| R34 | 动态键的对象性 | ✅ | 🔶 | 数值下标取数组元素；键集封闭/对象键位仍靠 `widen_keys` |
+| R34 | 动态键的对象性 | ✅ | 🔶 | 数值下标取数组元素；键集封闭/对象键位靠 `widen_keys`（形参）与 `LocalComputedScan`（`const m = call()` 后被索引，按函数体归属判定，内层闭包算数、别的函数不算） |
 | R35 | 同源可比 / 近似不指控 | ✅ | ❌ | 无 `data_source_groups`、无 `approx_ev` |
 | R36 | `Object.keys(x)` 证明对象性 | ✅ | ❌ | `type_of_call_call` 只认 transport / dsl 构造 / `JSON.parse`（`241–263`） |
 | R38 | 联合只允许 `T \| null` | ✅ | 🔶 | `classify_union` 只分类（R27′），非法联合不阻断 |

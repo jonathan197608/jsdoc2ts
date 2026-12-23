@@ -191,6 +191,19 @@
 
 **TS2304 的 11 条不是工具缺口，是语料缺陷**：`create_patch.js:168` 在 `bindGzSession(code, gzSessionId, staffCode)` 里引用作用域外不存在的 `order`（5 条）、`routes/119.js:158` 等三处把撤单失败日志里的 `resp.reason` 写成 `ctord_cancel.reason`（3 条）、`routes/23.js`/`84.js` 残留旧全局 `util`（2 条）、`routes/23.js:290` 又是 `order`（1 条）。全部记入 `dev/out/CORPUS_BACKLOG.md` 的 C3–C5，属逻辑改动，按约定另行出方案，不随类型整改提交。它们正是"补齐类型后暴露隐藏 Bug"这个目标的产出形态。
 
+**批 2 首个落地项：R34′（动态索引证据按函数体归属）**
+
+R55′/R34 里"`const m = getMap()` 后被 `m[key]` 取用 → 发 `形状 & Record<string, any>`"的判定，此前用的是**文件级**名字集合（`ComputedScan`）。高频名 `result`/`data` 在别处被索引，就把无关函数里的同名声明也开了键位——实测多写 17 处 `Record<string, any>` 只换 2 条错误下降。
+
+改为 `LocalComputedScan`：记录每个索引点的名字与位置、以及所有函数体区间，判定条件是**索引点必须落在声明所在那个函数体之内、且在声明之后**。两个边界都是实测出来的：
+
+- 只认"最内层函数体"会让 TS7053 从 20 涨到 55——`const m = …` 在外层、`m[k]` 在内层回调里取用是主流写法，闭包必须算数；
+- 退回文件级会白写一批 any（上面那 17 处）。
+
+结果：`tsc.errors` 持平 **299**，`gen.record_any` 918 → **911**。单测 `computed_scope_respects_function_bounds` 同时钉住两侧（闭包命中、别的函数不命中）。
+
+**这一步同时确认了 R34 的剩余空间**：TS7053 的 20 条里，容器多是"投影/typedef 给出的封闭形状被字符串键索引"（如 `resp[key]`、`EOPResponse` 展开），要么需要声明侧改成联合（C6），要么落在封闭形状上本就该报——工具侧靠给形状开键位已经到顶，再加就是拿 any 换错误数。
+
 **产物与追踪**：`transpile` 的报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--write-back` 语义为"同时写回语料"，默认关闭。机械修复是流水线的一步，不单独暴露子命令。
 
 ## 5. 阶段 D：重跑语料，出真实缺口

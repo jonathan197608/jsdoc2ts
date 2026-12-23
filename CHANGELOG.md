@@ -3,6 +3,16 @@
 格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本语义按 [SemVer](https://semver.org/)。
 `crates.io` 上的正文以 `README.en.md` 为准，这里只记改动本身。
 
+## [Unreleased]
+
+### Fixed
+
+- **R34′：动态索引证据按函数体归属判定**（`LocalComputedScan`）。
+  `const m = getMap()` 被 `m[key]` 取用时补 `& Record<string, any>` 的判定，此前用**文件级**
+  名字集合：`result`、`data` 这类高频名在别处被索引，就把无关函数里的同名声明也开了键位。
+  现在按"索引点必须落在声明所在函数体之内、且在声明之后"判定 —— 内层闭包算数（漏认会让
+  TS7053 从 20 涨到 55），别的函数不算。实测 `tsc.errors` 持平 299，`gen.record_any` 918 → **911**。
+
 ## [0.2.1] - 2026-12-22
 
 ### Added

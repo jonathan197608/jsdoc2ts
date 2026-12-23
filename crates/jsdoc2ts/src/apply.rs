@@ -125,8 +125,8 @@ pub fn render(
     let alloc = Allocator::default();
     let st = SourceType::from_path(Path::new(rel)).unwrap_or_default();
     let ret = oxc_parser::Parser::new(&alloc, src, st).parse();
-    let mut computed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    ComputedScan { out: &mut computed }.visit_program(&ret.program);
+    let mut computed_scopes = LocalComputedScan::default();
+    computed_scopes.visit_program(&ret.program);
 
     // ① 类型注解：只改声明式函数（箭头由调用点上下文定型，不写 any 刷屏）
     // ① 类型注解：声明式函数写 JSDoc/推断出来的类型；箭头形参一律 `any`
@@ -236,7 +236,7 @@ pub fn render(
         });
     }
     let mut callvars = CallVarScan {
-        computed: &computed,
+        scan: &computed_scopes,
         ret_types,
         typedefs,
         out: Vec::new(),
@@ -733,11 +733,13 @@ pub fn top_functions(program: &Program<'_>) -> Vec<(String, u32)> {
     out
 }
 
-/// 谁被当作 `x[expr]` 的对象取过。
+/// 谁被当作 `x[expr]` 的对象取过（文件级，仅供单测做对照）。
+#[cfg(test)]
 struct ComputedScan<'a> {
     out: &'a mut std::collections::BTreeSet<String>,
 }
 
+#[cfg(test)]
 impl<'a> Visit<'a> for ComputedScan<'_> {
     fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
         if it.is_computed() {
@@ -749,12 +751,89 @@ impl<'a> Visit<'a> for ComputedScan<'_> {
     }
 }
 
+/// 按函数体分组的 `x[expr]` 索引证据（R34）。
+///
+/// 文件级名字集合会串味：`result`、`data` 这类高频名字在别处被索引，就把无关函数里的
+/// 同名声明也打开了键位（实测多写 17 处 `Record<string, any>` 只换 2 条错误）。
+/// 但只认"最内层函数体"又会漏掉闭包：`const m = getMap()` 在外层声明、`m[k]` 在内层回调里
+/// 取用（实测漏认会让 TS7053 从 20 涨到 55）。
+///
+/// 所以按颜色语义判定：索引点要落在**声明所在的那个函数体**之内，且在声明之后。
+/// 这样内层闭包算数、别的函数不算。
+#[derive(Default)]
+struct LocalComputedScan {
+    stack: Vec<(u32, u32)>,
+    intervals: Vec<(u32, u32)>,
+    /// (索引名, `x[` 的起始偏移)
+    sites: Vec<(String, u32)>,
+}
+
+impl LocalComputedScan {
+    fn enter(&mut self, start: u32, end: u32) {
+        self.stack.push((start, end));
+    }
+
+    fn leave(&mut self) {
+        if let Some(s) = self.stack.pop() {
+            self.intervals.push(s);
+        }
+    }
+
+    /// `at`（声明点）所在的最内层函数体里，`name` 是否在声明之后被 `name[...]` 取过。
+    fn indexed_after(&self, at: u32, name: &str) -> bool {
+        let func = self
+            .intervals
+            .iter()
+            .filter(|(s, e)| *s <= at && at < *e)
+            .min_by_key(|(s, e)| e - s);
+        let Some((_, fe)) = func else { return false };
+        self.sites
+            .iter()
+            .any(|(n, p)| n == name && *p >= at && *p < *fe)
+    }
+}
+
+impl<'a> Visit<'a> for LocalComputedScan {
+    fn visit_program(&mut self, it: &Program<'a>) {
+        self.enter(0, u32::MAX);
+        walk::walk_program(self, it);
+        self.leave();
+    }
+
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        match &it.body {
+            Some(b) => {
+                self.enter(b.span.start, b.span.end);
+                walk::walk_function(self, it, flags);
+                self.leave();
+            }
+            None => walk::walk_function(self, it, flags),
+        }
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        self.enter(it.span.start, it.span.end);
+        walk::walk_arrow_function_expression(self, it);
+        self.leave();
+    }
+
+    fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
+        if it.is_computed() {
+            if let Expression::Identifier(id) = it.object() {
+                self.sites
+                    .push((id.name.as_str().to_string(), it.span().start));
+            }
+        }
+        walk::walk_member_expression(self, it);
+    }
+}
+
 /// 调用结果的开放键位（R55′）：`const m = getMap()` 后被 `m[key]` 取用。
 ///
 /// 这类绑定的类型来自被调函数的 `@returns`，词法上是"有形状的对象"，
 /// 但代码自己按字符串键取它 —— 唯一诚实的发射是 `形状 & Record<string, any>`。
 struct CallVarScan<'a> {
-    computed: &'a std::collections::BTreeSet<String>,
+    scan: &'a LocalComputedScan,
     ret_types: &'a BTreeMap<String, String>,
     typedefs: &'a std::collections::BTreeSet<String>,
     out: Vec<(u32, String)>,
@@ -765,7 +844,7 @@ impl<'a> Visit<'a> for CallVarScan<'_> {
         if it.type_annotation.is_none() {
             if let (BindingPattern::BindingIdentifier(bi), Some(init)) = (&it.id, &it.init) {
                 let name = bi.name.as_str();
-                if self.computed.contains(name) {
+                if self.scan.indexed_after(bi.span.end, name) {
                     let call = match init {
                         Expression::CallExpression(c) => Some(c),
                         Expression::AwaitExpression(a) => match &a.argument {
@@ -1963,6 +2042,30 @@ mod tests {
         assert!(
             text.contains("const order: ({code: string} & Record<string, any>)"),
             "{text}"
+        );
+    }
+
+    /// R34′：索引证据按函数体归属判定 —— 内层闭包算，别的函数不算。
+    ///
+    /// 前者决定 `const m = getMap()` 会不会被打开键位（漏认会让 TS7053 从 20 涨到 55）；
+    /// 后者决定会不会被同名变量串味（误认会白写一批 `Record<string, any>`）。
+    #[test]
+    fn computed_scope_respects_function_bounds() {
+        // 闭包：声明在外层，`m[x]` 在内层箭头里
+        let src = "function go(k) { const m = load(k); return [1].map(x => m[x]); }";
+        let mut scan = LocalComputedScan::default();
+        scan.visit_program(parse_js(src));
+        let decl = src.find("const m").unwrap() as u32 + "const m".len() as u32;
+        assert!(scan.indexed_after(decl, "m"), "内层闭包里的索引必须算");
+
+        // 串味：两个函数各有一个 `m`，只有后者被索引
+        let src2 = "function a(k) { const m = load(k); return m; }\nfunction b(k) { const m = load(k); m[x]; return m; }";
+        let mut scan2 = LocalComputedScan::default();
+        scan2.visit_program(parse_js(src2));
+        let first = src2.find("const m").unwrap() as u32 + "const m".len() as u32;
+        assert!(
+            !scan2.indexed_after(first, "m"),
+            "别的函数里的索引不能算到本函数"
         );
     }
 
