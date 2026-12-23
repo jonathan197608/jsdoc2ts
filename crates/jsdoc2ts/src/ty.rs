@@ -357,6 +357,15 @@ pub fn parse_jsdoc(raw: &str) -> Ty {
         return normalize_union(out);
     }
 
+    // 顶层交叉 `A & B`：JSDoc 没有交叉语法，但 TS 语义明确。R34 给形参打开键位后
+    // 形参类型就是交叉（`Order & Record<string, any>`），实参只有断到交叉本身才满足，
+    // 所以这里拆开逐段解析、按 TS 优先级（`&` 高于 `|`）在联合分支之后处理，再原样拼回
+    let and_arms = split_top(s, '&');
+    if and_arms.len() > 1 {
+        let rendered: Vec<String> = and_arms.iter().map(|p| parse_jsdoc(p).render()).collect();
+        return Ty::Named(rendered.join(" & "));
+    }
+
     // 只剥一层配对的外层花括号/圆括号（`{{a: string, b?: number}}`）
     if let Some(inner) = strip_outer_brace(s) {
         return parse_jsdoc(inner);
@@ -626,6 +635,11 @@ pub fn is_ts_builtin(s: &str) -> bool {
 /// 已渲染成泛型形态的类型串（`Set<string>`、`Map<string, any>`）：左侧是标识符、
 /// 尖括号配对。它不能当标识符用，但作为 TS 类型串完全合法，不该判 malformed。
 pub fn is_rendered_generic(s: &str) -> bool {
+    // 交叉串（`Order & Record<string, any>` / `A & B`）是合法 TS 类型串，
+    // 但不能当标识符用；不在这里放行就会被 sanitize 洗成 Record<string, any>
+    if s.contains(" & ") {
+        return true;
+    }
     let Some(open) = s.find('<') else {
         return false;
     };

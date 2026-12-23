@@ -201,3 +201,17 @@ fn sentinel_union_is_not_incoherent() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn intersection_stays_verbatim() {
+    // 交叉是合法 TS 类型串：JSDoc 没有交叉语法，但契约与用法冲突时
+    // 实参要断到 `Order & Record<string, any>` 本身才能满足 R34 打开的形参
+    assert_eq!(
+        p("{Order & Record<string, any>}").render(),
+        "Order & Record<string, any>"
+    );
+    // `&` 优先于 `|`：交叉只作用在各自的分支上
+    assert_eq!(p("{A & B|null}").render(), "A & B | null");
+    // 交叉串不能被当成标识符洗成 Record<string, any>
+    assert!(ty::is_rendered_generic("Order & Record<string, any>"));
+}

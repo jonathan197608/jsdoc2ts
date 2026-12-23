@@ -15,6 +15,11 @@
 
 ### Fixed
 
+- **顶层交叉 `A & B` 原样保留**：JSDoc 没有交叉语法，但 R34 打开形参键位后形参就是
+  `Order & Record<string, any>`，实参只有断到交叉本身才满足；此前 `&` 被丢弃、只剩后半段，
+  且交叉串会被 sanitize 当成非法标识符洗成 `Record<string, any>`。
+- **R34 可空形参的交叉不再吞掉 `null`**：`(A | null) & Record<string, any>` 会把 `null`
+  交叉成 never，`f(code, null)` 这类原本合法的调用会报 TS2345；现在可空分支留在交叉外层。
 - **`Record<K, 'a'|'b'>` 的字面量联合原样保留**（TS7053）。此前 JSDoc 里的字符串字面量类型一律降级成
   `string`，于是 `/** @type {Record<string, 'getFullYear'|'getMonth'>} */` 被投影成
   `Record<string, string>`，`date[method]()`、`map[keyOfUnion]` 这类动态取值退回 TS7053。

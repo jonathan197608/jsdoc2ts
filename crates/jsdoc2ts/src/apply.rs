@@ -159,12 +159,7 @@ pub fn render(
                 && !ty.starts_with("Array<")
                 && !ty.ends_with("[]")
             {
-                let base = if ty.contains(" | ") {
-                    format!("({ty})")
-                } else {
-                    ty.clone()
-                };
-                ty = format!("({base} & Record<string, any>)");
+                ty = widen_param_keys(&ty);
             }
             if s.kind == SlotKind::Ret && transport.contains(&f.name) {
                 // 传输边界不做类型：`graphql()` 的返回形状由 L4 在每个调用点投影，
@@ -1435,6 +1430,34 @@ fn exported_names(src: &str) -> Vec<String> {
     out
 }
 
+/// R34：给形参类型打开键位（函数体内有 `x[expr]` 动态索引）。
+/// 可空分支只对非空部分加交叉：`(A | null) & Record` 会把 null 交叉成 never，
+/// 反而让原本合法的 `f(code, null)` 报 TS2345。
+fn widen_param_keys(ty: &str) -> String {
+    let mut parts: Vec<&str> = ty.trim_matches(['(', ')']).split(" | ").collect();
+    let mut nullish: Vec<&str> = Vec::new();
+    parts.retain(|p| {
+        let p = p.trim();
+        if p == "null" || p == "undefined" {
+            nullish.push(p);
+            false
+        } else {
+            true
+        }
+    });
+    let core = parts.join(" | ");
+    let core = if parts.len() > 1 {
+        format!("({core})")
+    } else {
+        core
+    };
+    if nullish.is_empty() {
+        format!("({core} & Record<string, any>)")
+    } else {
+        format!("(({core} & Record<string, any>) | {})", nullish.join(" | "))
+    }
+}
+
 /// 把不能作为 TS 类型名的 `Named` 洗成 `Record<string, any>`，并让 `opaque` 类型也落到 AnyObj。
 /// apply 直接读原始槽（没跑 analyze 的具名消解），这一步是它自己的守卫。
 fn sanitize(
@@ -1985,6 +2008,17 @@ const _: fn(SlotKind, Source) = |_, _| {};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widen_keeps_nullish_outside_intersection() {
+        // `(A | null) & Record<string, any>` 会把 null 交叉成 never，
+        // `f(code, null)` 这类原本合法的调用会报 TS2345
+        assert_eq!(
+            widen_param_keys("Order | null"),
+            "((Order & Record<string, any>) | null)"
+        );
+        assert_eq!(widen_param_keys("Order"), "(Order & Record<string, any>)");
+    }
 
     #[test]
     fn dotted_keys_nest_into_objects() {
