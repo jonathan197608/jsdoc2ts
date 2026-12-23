@@ -21,6 +21,10 @@
 
 ### Fixed
 
+- **两条 return 分支的键集不同，合并成全必填**：`@returns {*}` 走证据推断时，`return {data}` 与
+  `return {success, message}` 这类多形态返回被 join 成"键并集 + 全必填"，于是每条分支都撞自己的
+  `@returns`（TS2739）。改为各自独有的键标可选 `[k]`，共有键仍必填——这是多形态返回的如实形状。
+  实测 `func/user_control` 3 条 TS2739 清零，无新增。
 - **`_types.d.ts` 里全可选子字段的嵌套容器不带 `?`**：`@property {string} [taskInfo.total]` 只让叶子可选，
   容器 `taskInfo` 仍渲染成必填，于是外部 HTTP 请求体（`Record<string, any>`）传进来报 TS2741「缺 taskInfo」。
   现在"子字段全可选的容器"本身也渲染成 `taskInfo?: {…}`；有任何必填子字段的容器保持必填。

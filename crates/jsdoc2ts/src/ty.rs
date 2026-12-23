@@ -132,7 +132,19 @@ pub fn join(a: &Ty, b: &Ty) -> Ty {
             } else if ys.is_subset(&xs) {
                 Ty::Obj(x.clone())
             } else {
-                let mut merged = x.clone();
+                // 两条分支的键集互不为子集：各自独有的键在该分支上是缺席的，
+                // 合并时必须标成可选 `[k]`，否则工具会拿自己的一条分支去否证另一条
+                // （`return {data}` / `return {success, message}` → 全必填 → TS2739）。
+                let mut merged: Vec<(String, Ty)> = x
+                    .iter()
+                    .map(|(k, v)| {
+                        if ys.contains(k) {
+                            (k.clone(), v.clone())
+                        } else {
+                            (format!("[{}]", bare_key(k)), v.clone())
+                        }
+                    })
+                    .collect();
                 for (k, v) in y {
                     let bare = bare_key(k);
                     let hit = merged.iter().position(|(mk, _)| bare_key(mk) == bare);
@@ -144,7 +156,7 @@ pub fn join(a: &Ty, b: &Ty) -> Ty {
                                 *mk = format!("[{bare}]");
                             }
                         }
-                        None => merged.push((k.clone(), v.clone())),
+                        None => merged.push((format!("[{bare}]"), v.clone())),
                     }
                 }
                 Ty::Obj(merged)
@@ -798,4 +810,44 @@ fn split_generic(s: &str) -> Option<(String, &str)> {
         return None;
     }
     Some((head.to_string(), &s[open + 1..s.len() - 1]))
+}
+
+#[cfg(test)]
+mod tests_join {
+    use super::*;
+
+    fn obj(pairs: &[(&str, Ty)]) -> Ty {
+        Ty::Obj(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn branch_exclusive_keys_become_optional() {
+        // `return {data}` 与 `return {success, message}` 合并：各自独有的键必须可缺席，
+        // 否则两条分支互否（TS2739）。
+        let a = obj(&[("data", Ty::AnyObj)]);
+        let b = obj(&[("success", Ty::Bool), ("message", Ty::Str)]);
+        let j = join(&a, &b);
+        let Ty::Obj(fs) = &j else { panic!("{j:?}") };
+        let keys: Vec<&str> = fs.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"[data]"), "{keys:?}");
+        assert!(keys.contains(&"[success]"), "{keys:?}");
+        assert!(keys.contains(&"[message]"), "{keys:?}");
+    }
+
+    #[test]
+    fn common_keys_stay_required() {
+        let a = obj(&[("ok", Ty::Bool), ("only_a", Ty::Str)]);
+        let b = obj(&[("ok", Ty::Bool), ("only_b", Ty::Num)]);
+        let j = join(&a, &b);
+        let Ty::Obj(fs) = &j else { panic!("{j:?}") };
+        let keys: Vec<&str> = fs.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"ok"), "{keys:?}");
+        assert!(keys.contains(&"[only_a]"), "{keys:?}");
+        assert!(keys.contains(&"[only_b]"), "{keys:?}");
+    }
 }
