@@ -227,6 +227,14 @@ R55′/R34 里"`const m = getMap()` 后被 `m[key]` 取用 → 发 `形状 & Rec
 
 结论：`let x;` 这个写法本身就不适合投影侧补类型——补了要么触发 TS2454，要么只能落 any。正解在语料侧（给初值 `let x = null` / `let x = ""`，或在声明处写 `/** @type {T} */` 并同时给初值），属于改代码，需批。TS7034/7005 共 11 条、TS2538 共 4 条（索引键可能 undefined）一并归入语料侧清单。
 
+**R1′ 跨文件 arity 实测不可行（按名字传播）**
+
+TS2554 那 5 条（`await saveHandleLog(code)` 之于 2 参声明、`saveRealnameAuditRecord` 7/9）是同文件 arity 机制够不到的：声明在别的文件。把"被调名 → 最少实参数"做成全语料表并进 `Ctx` 后：
+
+`tsc.errors` 295 → **367（+72）**，其中 TS2345 56 → **90**、TS18048 12 → **49**。
+
+原因是裸名字传播的碰撞：`debug`/`save*` 这类同名函数在不同文件签名不同，某处少传就把**别处**的形参标成 optional；而 optional 形参会自动带 `undefined`，函数体里 `param.foo` 立刻变成 possibly undefined。要真做必须走模块解析（解析 import 到目标声明再配对），成本远高于 5 条错误。已回退。
+
 **产物与追踪**：`transpile` 的报告带 `proj_fix={files, null_guard, date_arith}`；逐条清单落 `out/FIXES.md`；规则细节见 `TYPING_DISCIPLINE.md` §5.1。`--write-back` 语义为"同时写回语料"，默认关闭。机械修复是流水线的一步，不单独暴露子命令。
 
 ## 5. 阶段 D：重跑语料，出真实缺口
