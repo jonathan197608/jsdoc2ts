@@ -128,11 +128,20 @@ pub fn render(
     let mut computed_scopes = LocalComputedScan::default();
     computed_scopes.visit_program(&ret.program);
 
-    // ① 类型注解：只改声明式函数（箭头由调用点上下文定型，不写 any 刷屏）
-    // ① 类型注解：声明式函数写 JSDoc/推断出来的类型；箭头形参一律 `any`
-    //    （R30′ 不给箭头记债，但 `.ts` 里留空会吃 TS7006，所以必须显式写出来）
+    // ① 类型注解：声明式函数写 JSDoc/推断出来的类型；箭头形参默认一律 `any`
+    //    （R30′ 不给箭头记债，但 `.ts` 里留空会吃 TS7006，所以必须显式写出来）——
+    //    例外：JSDoc 把这个箭头函数的**全部**形参都声明了、且形参表带括号，就按声明渲染，
+    //    并把这几处位置从下面 ArrowScan 的 `any` 列表里摘掉（否则同一位置会插两次注解）。
+    let mut arrow_skip: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     for f in fns {
-        if f.kind == "arrow" {
+        let arrow_typed = f.kind == "arrow"
+            && src.as_bytes().get(f.params_at as usize).copied() == Some(b'(')
+            && f.slots.iter().any(|s| s.kind == SlotKind::Param)
+            && f.slots
+                .iter()
+                .filter(|s| s.kind == SlotKind::Param)
+                .all(|s| s.source == Source::Jsdoc);
+        if f.kind == "arrow" && !arrow_typed {
             continue;
         }
         // R1″：`?` 一旦出现，其后无默认值的形参也必须标 `?`（TS1016：
@@ -141,6 +150,9 @@ pub fn render(
         let mut q_seen = false;
         for s in &f.slots {
             if s.insert_at == 0 {
+                continue;
+            }
+            if f.kind == "arrow" && s.kind != SlotKind::Param {
                 continue;
             }
             let ty_ty = sanitize(&s.ty, typedefs, opaque);
@@ -209,6 +221,9 @@ pub fn render(
                 end: s.insert_at,
                 text: format!("{sep}{ty}"),
             });
+            if f.kind == "arrow" {
+                arrow_skip.insert(s.insert_at);
+            }
             if s.kind == SlotKind::Param && (base_q || s.has_default) {
                 q_seen = true;
             }
@@ -319,6 +334,10 @@ pub fn render(
         });
     }
     for (start, end, wrap) in &arrows.out {
+        // 该形参已按 JSDoc 写过注解（见 ①），这里不再补 `any`
+        if arrow_skip.contains(end) {
+            continue;
+        }
         if *wrap {
             edits.push(Edit {
                 start: *start,
@@ -2404,6 +2423,39 @@ mod tests {
         assert!(marks.contains(&": Record<string, any>"));
         assert!(marks.contains(&": any[]"));
         assert_eq!(out.len(), 3, "const x = null 不动: {marks:?}");
+    }
+
+    #[test]
+    fn arrow_params_use_jsdoc_when_all_declared() {
+        // 全声明 → 按 JSDoc 渲染（含 `?`），ArrowScan 不再补 `any`
+        let src = "/**\n * @param {string} [index] 索引名\n */\nconst f = async (index) => {\n  return index ? index : \"order\";\n};\n";
+        let (fns, _) = slots::analyze_file(
+            "a.js",
+            src,
+            &slots::Ctx {
+                transport_fns: &Default::default(),
+                dsl_ctors: &Default::default(),
+            },
+        );
+        let out = render_for_test(src, "a.js", &fns);
+        assert!(out.contains("(index?: string)"), "{out}");
+        assert!(!out.contains("index?: any"), "不能同时插 any: {out}");
+    }
+
+    #[test]
+    fn arrow_params_stay_any_without_jsdoc() {
+        // 无声明 → 保持 `any`（不写死类型，留给调用点上下文推断）
+        let src = "const f = (x, y = 1) => x + y;\n";
+        let (fns, _) = slots::analyze_file(
+            "a.js",
+            src,
+            &slots::Ctx {
+                transport_fns: &Default::default(),
+                dsl_ctors: &Default::default(),
+            },
+        );
+        let out = render_for_test(src, "a.js", &fns);
+        assert!(out.contains("(x: any, y: any = 1)"), "{out}");
     }
 
     #[test]

@@ -21,6 +21,12 @@
 
 ### Fixed
 
+- **箭头函数的 JSDoc `@param` 原先被整体忽略**。渲染层对所有箭头形参无差别写 `any`（R30′：类型由调用点
+  上下文定型，写死会挡住推断），但这也把作者显式写的 `@param` 一起吃掉：`const f = async (index) => {}`
+  上方写了 `@param {string} [index]`，产出仍是 `(index: any)` —— 既丢类型也丢可选性，进而挡住
+  「少传实参」的检查。现在：当该箭头函数的**全部**形参都有 JSDoc 声明、且形参表带括号时，按声明渲染
+  （含 `?`），并从 `ArrowScan` 的 `any` 列表里摘掉这些位置；条件不满足时维持全 `any`，行为不变。
+  语料 tsc 174 → 173（TS2554 −1），`(x: any) =>` 由 11 处降到 10 处。
 - **新增 `_compat.d.ts`：补 `lib.es5` 里过窄的全局签名**。`parseInt` / `parseFloat` 的形参在 lib 里
   写的是 `string`，规范第一步却是 `ToString(string)` —— `parseInt(1.5 * 100)`、`parseInt(count)`
   这类写法合法，语料里 4 处因此报 TS2345。生成物根目录多一份 `_compat.d.ts`，用一条放行重载
