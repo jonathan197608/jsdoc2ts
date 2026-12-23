@@ -81,6 +81,16 @@ impl<'a> FixScan {
         *self.stack.last().unwrap_or(&0)
     }
 
+    /// 该表达式的值是 `Date`：字面 `new Date(...)`，或作用域内可证为 Date 的名字。
+    fn is_date_side(&self, e: &Expression<'_>) -> bool {
+        match e {
+            Expression::Identifier(id) => self
+                .dates
+                .contains(&(self.scope(), id.name.as_str().to_string())),
+            other => is_new_date(other),
+        }
+    }
+
     fn mark_ident_at(&mut self, e: &Expression<'_>, pos: u32, slot: Slot) {
         if let Expression::Identifier(id) = e {
             let key = (self.scope(), id.name.as_str().to_string());
@@ -312,6 +322,19 @@ impl<'a> Visit<'a> for FixScan {
         walk::walk_call_expression(self, it);
     }
 
+    /// `for (const x of y)`：`y` 为 null 时序列化器要 `y[Symbol.iterator]`，直接抛。
+    /// `for (x in y)` 在 ES2015 之后对 null 是空循环、不抛，所以只标 for-of。
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        self.mark_ident_at(&it.right, it.right.span().start, Slot::Deref);
+        walk::walk_for_of_statement(self, it);
+    }
+
+    /// `f(...x)` / `[...x]`：展开 null 同样抛。
+    fn visit_spread_element(&mut self, it: &SpreadElement<'a>) {
+        self.mark_ident_at(&it.argument, it.argument.span().start, Slot::Deref);
+        walk::walk_spread_element(self, it);
+    }
+
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
         // `if (x)` / `if (!x)` 之类的真值判断都算"容忍 null"
         self.mark_ident_at(&it.test, it.span.start, Slot::Tolerant);
@@ -354,21 +377,26 @@ impl<'a> Visit<'a> for FixScan {
         // `Date - Date`：两侧都补 `.getTime()`
         if it.operator == BinaryOperator::Subtraction {
             for side in [&it.left, &it.right] {
-                let is_date = match side {
-                    Expression::Identifier(_) => {
-                        let mut hit = false;
-                        if let Expression::Identifier(id) = side {
-                            hit = self
-                                .dates
-                                .contains(&(self.scope(), id.name.as_str().to_string()));
-                        }
-                        hit
-                    }
-                    other => is_new_date(other),
-                };
-                if is_date {
+                if self.is_date_side(side) {
                     self.operands.push(side.span().end);
                 }
+            }
+        }
+        // `Date < number` / `Date > number`：JS 里 Date 隐式转时间戳，TS 不认。
+        // 只在另一侧确实不是 Date 时补——`Date < Date` 两边都补没有意义也没有必要。
+        if matches!(
+            it.operator,
+            BinaryOperator::LessThan
+                | BinaryOperator::GreaterThan
+                | BinaryOperator::LessEqualThan
+                | BinaryOperator::GreaterEqualThan
+        ) {
+            let (l_date, r_date) = (self.is_date_side(&it.left), self.is_date_side(&it.right));
+            if l_date && !r_date {
+                self.operands.push(it.left.span().end);
+            }
+            if r_date && !l_date {
+                self.operands.push(it.right.span().end);
             }
         }
         walk::walk_binary_expression(self, it);

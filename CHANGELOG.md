@@ -28,6 +28,13 @@
 
 ### Fixed
 
+- **`for (const x of y)` / `...y` 也算解引用**。`y` 为 null 时序列化器要取 `y[Symbol.iterator]`，
+  一样抛；原先只把 `y.a` / `y[k]` / `y()` 记作解引用，于是 `const list = await 可空查询(); for (const i of list)`
+  这类位置漏插守卫（语料 `routes/42配送异常` TS18047）。`for (x in y)` 在 ES2015 之后对 null 是空循环，
+  不标。
+- **`Date` 与 `number` 比较补 `.getTime()`**。`Date - Date` 早先已处理，但 `<` / `>` / `<=` / `>=`
+  没管：JS 把 `Date` 隐式转时间戳，TS 报 TS2365。只在另一侧确实不是 `Date` 时补，`Date` 判定沿用
+  `new Date(...)` 初始化名单，不做范围外推测。语料 tsc 139 → 137。
 - **可选链绑定的 null 守卫**。`let x = a?.[k]?.split(",")` 之后 `x[0]` / `x.toString()` 这类解引用，
   链上缺环时抛的是 `TypeError: Cannot read properties of undefined`。原先的守卫只覆盖
   "`@returns` 声明了空值臂的本仓调用结果"，可选链不算，于是这类位置在 `tsc` 里报 TS18048、
