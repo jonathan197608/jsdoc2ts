@@ -184,6 +184,39 @@ pub fn opt_of(t: &Ty) -> Ty {
     }
 }
 
+/// 是否带空值臂（`null`/`undefined`/`Opt` 包装）。
+pub fn has_nullish(t: &Ty) -> bool {
+    match t {
+        Ty::Null | Ty::Undefined | Ty::Opt(_) => true,
+        Ty::Union(arms) => arms.iter().any(has_nullish),
+        _ => false,
+    }
+}
+
+/// 去掉顶层的空值臂（`Opt` 包装、`null`/`undefined` 联合成员）。
+///
+/// R62′ 用：可空性以代码证据为准，JSDoc 里的 `|null` 只是候选——先剥成非空形状，
+/// 再由证据决定要不要把可空包回去。
+pub fn strip_nullish(t: &Ty) -> Ty {
+    match t {
+        Ty::Null | Ty::Undefined => Ty::Unknown,
+        Ty::Opt(inner) => strip_nullish(inner),
+        Ty::Union(arms) => {
+            let kept: Vec<Ty> = arms
+                .iter()
+                .filter(|a| !matches!(a, Ty::Null | Ty::Undefined))
+                .map(strip_nullish)
+                .collect();
+            match kept.len() {
+                0 => Ty::Unknown,
+                1 => kept.into_iter().next().unwrap_or(Ty::Unknown),
+                _ => Ty::Union(kept),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
 /// R27′：联合分类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]

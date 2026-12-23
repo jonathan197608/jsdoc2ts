@@ -402,6 +402,112 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// 形参可空性证据（R62′）：JSDoc 不对「是否可空」下结论，由函数体里的用法定。
+///
+/// - 首处使用就是判空（`if (!x)` / `x == null` / `x?.y`）→ 代码容忍 null
+/// - 首处使用就是解引用（`x.y` / `x[i]` / `x()`）→ 代码要求非空
+/// - 没用过 → 不下结论，保留 JSDoc 原样
+///
+/// 只看位置先后，不做控制流分析：`if (!x) return; x.a` 判空在前 → 可空；
+/// `x.a; if (!x)` 解引用在前 → 非空，后者正是 `x.a` 会崩的形态。
+#[derive(Default)]
+struct ParamNullScan {
+    tolerant: BTreeMap<String, u32>,
+    deref: BTreeMap<String, u32>,
+}
+
+impl ParamNullScan {
+    fn mark(&mut self, e: &Expression<'_>, pos: u32, tolerant: bool) {
+        if let Expression::Identifier(id) = e {
+            let map = if tolerant {
+                &mut self.tolerant
+            } else {
+                &mut self.deref
+            };
+            map.entry(id.name.as_str().to_string())
+                .and_modify(|p| *p = (*p).min(pos))
+                .or_insert(pos);
+        }
+    }
+
+    /// `Some(true)` 可空、`Some(false)` 非空、`None` 不下结论。
+    fn nullness(&self, name: &str) -> Option<bool> {
+        match (self.tolerant.get(name), self.deref.get(name)) {
+            (Some(t), Some(d)) => Some(d > t),
+            (Some(_), None) => Some(true),
+            (None, Some(_)) => Some(false),
+            (None, None) => None,
+        }
+    }
+}
+
+impl<'a> Visit<'a> for ParamNullScan {
+    // 只看本函数体：嵌套函数各自有独立的形参表
+    fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _it: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        self.mark(&it.test, it.span.start, true);
+        walk::walk_if_statement(self, it);
+    }
+
+    fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
+        self.mark(&it.test, it.span.start, true);
+        walk::walk_while_statement(self, it);
+    }
+
+    fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
+        self.mark(&it.test, it.span.start, true);
+        walk::walk_conditional_expression(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        if it.operator == UnaryOperator::LogicalNot {
+            self.mark(&it.argument, it.span.start, true);
+        }
+        walk::walk_unary_expression(self, it);
+    }
+
+    fn visit_binary_expression(&mut self, it: &BinaryExpression<'a>) {
+        if matches!(
+            it.operator,
+            BinaryOperator::Equality
+                | BinaryOperator::Inequality
+                | BinaryOperator::StrictEquality
+                | BinaryOperator::StrictInequality
+        ) {
+            let null_side = matches!(it.left, Expression::NullLiteral(_))
+                || matches!(it.right, Expression::NullLiteral(_));
+            if null_side {
+                self.mark(&it.left, it.span.start, true);
+                self.mark(&it.right, it.span.start, true);
+            }
+        }
+        walk::walk_binary_expression(self, it);
+    }
+
+    fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
+        if it.optional() {
+            // `x?.y`：容忍这一处，算"代码预期 x 可能为空"
+            self.mark(it.object(), it.span().start, true);
+        } else {
+            let mut root = it.object();
+            while let Some(m) = root.as_member_expression() {
+                root = m.object();
+            }
+            self.mark(root, it.object().span().start, false);
+        }
+        walk::walk_member_expression(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if !it.optional {
+            self.mark(&it.callee, it.span.start, false);
+        }
+        walk::walk_call_expression(self, it);
+    }
+}
+
 /// 收集一个函数体内的 return 表达式类型（不下降进嵌套函数）。
 ///
 /// 带 `Scope`：`return resp.data.list` 这类路径要先解出 `resp` 是什么（R3），
@@ -570,6 +676,11 @@ impl<'c, 'a> FnCollector<'c, 'a> {
         if let Some(b) = block {
             LocalIndexScan { out: &mut indexed }.visit_function_body(b);
         }
+        // R62′：形参是否可空，以体内用法为准（JSDoc 只给形状）
+        let mut param_null = ParamNullScan::default();
+        if let Some(b) = block {
+            param_null.visit_function_body(b);
+        }
 
         if let Some(ps) = params {
             for (idx, p) in ps.items.iter().enumerate() {
@@ -597,13 +708,29 @@ impl<'c, 'a> FnCollector<'c, 'a> {
                 };
                 // R39：`f(x = null)` / `f(x = undefined)` 的默认值只是可空信号，不作证据型。
                 let init_ty = default_expr.map(|init| self.ctx.type_of(init));
-                let nullable = matches!(init_ty, Some(Ty::Null | Ty::Undefined));
+                // R62′：可空性以代码为准，但只做「收窄」不做「放宽」——
+                // JSDoc 声明了 `|null`、体内却首处就解引用（body_null=false）→ 去掉 null 臂；
+                // JSDoc 没写 null 时，即便体内先判空也不主动加（会给调用点造新错误）。
+                let body_null = param_null.nullness(&pname);
+                let declared_has_null = declared.as_ref().is_some_and(ty::has_nullish);
+                let nullable = matches!(init_ty, Some(Ty::Null | Ty::Undefined))
+                    || (declared_has_null && body_null != Some(false));
                 let evidence: Vec<Ty> = match init_ty {
                     Some(t) if t.is_resolved() && !matches!(t, Ty::Null | Ty::Undefined) => vec![t],
                     _ => Vec::new(),
                 };
                 let (ty, source, unresolved) = match &declared {
-                    Some(t) => (t.clone(), Source::Jsdoc, false),
+                    Some(t) => {
+                        // R62′：形状听 JSDoc，可空性听代码——只做「删」不重建：
+                        // 体内首处就解引用（body_null=false）说明代码要求非空，去掉空值臂；
+                        // 其余情形保留 JSDoc 原样（不把 null 换成 undefined 或反之）。
+                        let ty = if body_null == Some(false) {
+                            ty::strip_nullish(t)
+                        } else {
+                            t.clone()
+                        };
+                        (ty, Source::Jsdoc, false)
+                    }
                     None => match evidence.first() {
                         Some(t) => (t.clone(), Source::Inferred, false),
                         None => (Ty::Unknown, Source::Any, false),
@@ -733,7 +860,11 @@ impl<'c, 'a> FnCollector<'c, 'a> {
         let (ret_ty, ret_src, ret_unresolved) = match &ret_declared {
             Some(t) => {
                 let unresolved = matches!(t, Ty::Named(_));
-                (t.clone(), Source::Jsdoc, unresolved)
+                // R62′：返回位不做收窄。形参有「体内首处就解引用」这种强否证，
+                // 返回位没有对等证据——`return await f()` 里的 null 臂会在证据链上丢，
+                // 看着"全非空"其实是没观察到，据此收窄会让函数体自己报 TS2322。
+                let ty = t.clone();
+                (ty, Source::Jsdoc, unresolved)
             }
             None => {
                 // 有一条 return 推不出类型（⊥）时，join 会把它当"没有证据"丢掉，
@@ -1145,6 +1276,44 @@ mod tests {
         let ret = slots.iter().find(|s| s.kind == SlotKind::Ret).unwrap();
         assert_eq!(ret.ty, Ty::Str, "`o.f` 应是 string");
         assert_eq!(ret.source, Source::Inferred);
+    }
+
+    /// R62′：可空性以代码为准，且只做「收窄」——JSDoc 声明 `|null`、体内首处就解引用，
+    /// 说明代码要求非空，渲染时去掉空值臂；`declared` 原值仍留档供 R31 出账。
+    #[test]
+    fn jsdoc_null_narrowed_when_body_derefs_first() {
+        let src = "/**\n * @param {Object|null} o\n */\nfunction f(o) { return o.a; }\n";
+        let s = &analyze_one(src)[0];
+        assert!(
+            ty::has_nullish(&s.declared.clone().unwrap()),
+            "声明原值必须留档"
+        );
+        assert!(!ty::has_nullish(&s.ty), "首处解引用 → 收窄成非空");
+        assert_eq!(s.source, Source::Jsdoc);
+    }
+
+    /// R62′：体内先判空（`if (!o)`）→ 代码确实容忍 null，JSDoc 的 `|null` 保留。
+    #[test]
+    fn jsdoc_null_kept_when_body_guards_first() {
+        let src = "/**\n * @param {Object|null} o\n */\nfunction f(o) { if (!o) return 1; return o.a; }\n";
+        let s = &analyze_one(src)[0];
+        assert!(ty::has_nullish(&s.ty), "判空在前 → 可空保留");
+    }
+
+    /// R62′：JSDoc 没写 null 时，体内先判空也不主动放宽（放宽会给调用点造新错误）。
+    #[test]
+    fn jsdoc_null_not_added_when_body_only_guards() {
+        let src = "/**\n * @param {Object} o\n */\nfunction f(o) { if (!o) return 1; return 2; }\n";
+        let s = &analyze_one(src)[0];
+        assert!(!ty::has_nullish(&s.ty), "不得凭空加可空");
+    }
+
+    /// R62′：形参没被用过 → 没有证据，JSDoc 原样保留。
+    #[test]
+    fn jsdoc_null_kept_when_param_unused() {
+        let src = "/**\n * @param {Object|null} o\n */\nfunction f(o) { return 1; }\n";
+        let s = &analyze_one(src)[0];
+        assert!(ty::has_nullish(&s.ty));
     }
 
     /// R11/R39：`o?.f` 把结果标可空，但不发明类型。
