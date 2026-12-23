@@ -1803,6 +1803,20 @@ fn render_fixes_md(rep: &ApplyReport) -> String {
     s
 }
 
+/// 生成 `_compat.d.ts`：把 `lib.es5` 里过窄的全局签名补成 JS 规范的实际语义。
+///
+/// `parseInt` / `parseFloat` 的形参在 lib 里写的是 `string`，但规范第一步是
+/// `ToString(string)` —— 传 number 完全合法，`parseInt(1.5 * 100)` 这类写法在语料里很常见。
+/// 这里补一条放行的重载（与 lib 的签名合并成重载列表，原签名继续生效），
+/// **只放宽类型，不产生 any，也不改任何运行时代码**。
+fn render_compat_dts() -> String {
+    "// 由 jsdoc2ts 生成：补 lib.es5 里过窄的全局签名，只放宽类型、不改运行时。\n\
+     // parseInt/parseFloat 规范第一步是 ToString(string)，传 number 是合法的。\n\
+     declare function parseInt(string: string | number, radix?: number): number;\n\
+     declare function parseFloat(string: string | number): number;\n"
+        .to_string()
+}
+
 fn render_tsconfig() -> String {
     "{\n\
      \x20 // 由 jsdoc2ts 生成：out/ts 是纯中间产物，只用来做类型检查/编译\n\
@@ -2095,6 +2109,7 @@ pub fn run(
         render_types_dts(&typedefs, &missing),
     )?;
     std::fs::write(out.join("_host.ts"), render_host(&cfg.apply, &root))?;
+    std::fs::write(out.join("_compat.d.ts"), render_compat_dts())?;
     // 入口注册表（`_entry.ts` / ROUTES）由入口项目负责生成，本工具只负责转 TS。
     std::fs::write(out.join("tsconfig.json"), render_tsconfig())?;
     // 机械修复清单：与 `ts/` 同级的 `FIXES.md`（只投影、语料不动），供逐条审阅与回归比对

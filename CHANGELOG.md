@@ -21,6 +21,13 @@
 
 ### Fixed
 
+- **新增 `_compat.d.ts`：补 `lib.es5` 里过窄的全局签名**。`parseInt` / `parseFloat` 的形参在 lib 里
+  写的是 `string`，规范第一步却是 `ToString(string)` —— `parseInt(1.5 * 100)`、`parseInt(count)`
+  这类写法合法，语料里 4 处因此报 TS2345。生成物根目录多一份 `_compat.d.ts`，用一条放行重载
+  （`string | number`）与 lib 签名合并，**只放宽类型，不产生 any，不改任何运行时代码**。
+  语料 tsc 180 → 176；`number → string` 实参清零。代价是 `create_order:881` 那处真缺陷
+  （`string | undefined` 传 `parseInt`）的错误码由 TS2345 变成 TS2769「No overload matches」，
+  条数不变、位置不变，仍算存量。
 - **对象字面量里的空值会锁死成 `never[]` / `{}`**：`EmptyInitScan`（R48′）原先只认
   `let x = []` 这类独立声明，`const r = { list: [], info: {} }` 里的字面量逃过一劫，
   之后 `r.list = rows` 就是 TS2322「`any[]` 不能赋给 `never[]`」。现在按 `PropertyKind::Init`
