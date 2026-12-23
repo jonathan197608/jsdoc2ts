@@ -40,12 +40,17 @@ enum Slot {
     Deref,
 }
 
-/// 候选：一个可空调用结果的绑定。
+/// 候选：一个可能为空值的绑定。
+///
+/// 两种来源：可空调用（`const x = golang(...)`，`callee` 在 `nullable_fns` 里），
+/// 和可选链（`let x = a?.[k]?.split(",")`——链上任何一环缺失 `x` 就是 `undefined`，
+/// 后面 `x[0]` 一样抛，只是抛 `TypeError` 而不是我们插的那句）。
 struct Cand {
     scope: u32,
     name: String,
     callee: String,
     stmt_end: u32,
+    opt_chain: bool,
 }
 
 #[derive(Default)]
@@ -64,6 +69,9 @@ struct FixScan {
     /// 作用域内可证为 `Date` 的名字
     dates: BTreeSet<(u32, String)>,
     cands: Vec<Cand>,
+    /// 作用域内被再次赋值的名字。可选链候选要跳过它们：`let x = a?.b` 之后若 `x = 5`，
+    /// 在声明后插守卫会让原本靠重赋值兜底的路径改抛错。
+    reassigned: BTreeSet<(u32, String)>,
     /// 需要补 `.getTime()` 的操作数结束位置
     operands: Vec<u32>,
 }
@@ -124,6 +132,7 @@ impl<'a> FixScan {
                         name,
                         callee,
                         stmt_end: ts.span.end,
+                        opt_chain: false,
                     });
                 }
             }
@@ -141,6 +150,11 @@ fn call_of<'a, 'b>(e: &'b Expression<'a>) -> Option<&'b CallExpression<'a>> {
         },
         _ => None,
     }
+}
+
+/// 表达式是否是可选链（`a?.b`、`a?.[k]`、`a?.b()`、`a?.()`）。
+fn is_optional_chain(e: &Expression<'_>) -> bool {
+    matches!(e, Expression::ChainExpression(_))
 }
 
 fn callee_name<'a, 'b>(c: &'b CallExpression<'a>) -> Option<&'b str> {
@@ -219,8 +233,19 @@ impl<'a> Visit<'a> for FixScan {
                                 name: name.clone(),
                                 callee: callee.to_string(),
                                 stmt_end: it.span.end,
+                                opt_chain: false,
                             });
                         }
+                    }
+                    // `let x = a?.b` / `let x = a?.b?.()`：链上缺环 → `x` 为 undefined
+                    if is_optional_chain(init) {
+                        self.cands.push(Cand {
+                            scope: self.scope(),
+                            name: name.clone(),
+                            callee: String::new(),
+                            stmt_end: it.span.end,
+                            opt_chain: true,
+                        });
                     }
                     if is_new_date(init) {
                         let key = (self.scope(), name);
@@ -246,9 +271,13 @@ impl<'a> Visit<'a> for FixScan {
                         name: id.name.as_str().to_string(),
                         callee: callee.to_string(),
                         stmt_end: it.span.end,
+                        opt_chain: false,
                     });
                 }
             }
+            // 简单标识符赋值一律记下来：可选链候选据此跳过"会被重赋值兜底"的变量
+            self.reassigned
+                .insert((self.scope(), id.name.as_str().to_string()));
         }
         walk::walk_assignment_expression(self, it);
     }
@@ -436,10 +465,16 @@ pub(crate) fn plan(src: &str, nullable_fns: &BTreeSet<String>) -> (Vec<Edit>, Fi
     // 都要按各自的用法判定（早先只按 (scope,name) 去重，第二个分支被静默跳过）。
     let mut seen: BTreeSet<(u32, String, u32)> = BTreeSet::new();
     for c in &scan.cands {
-        if !nullable_fns.contains(&c.callee) {
+        let key = (c.scope, c.name.clone());
+        let eligible = if c.opt_chain {
+            // 可选链：只看有没有重赋值兜底，不看被调者签名
+            !scan.reassigned.contains(&key)
+        } else {
+            nullable_fns.contains(&c.callee)
+        };
+        if !eligible {
             continue;
         }
-        let key = (c.scope, c.name.clone());
         // null 走到解引用必抛；只有"真的被解引用、且早于容忍证据"才插，否则就是改语义
         if !needs_guard(
             scan.deref.get(&key).copied(),
@@ -451,19 +486,28 @@ pub(crate) fn plan(src: &str, nullable_fns: &BTreeSet<String>) -> (Vec<Edit>, Fi
             continue;
         }
         let indent = line_indent(src, c.stmt_end);
+        let src_desc = if c.opt_chain {
+            "可选链".to_string()
+        } else {
+            format!("`{}()`", c.callee)
+        };
         rep.items.push(format!(
-            "L{} `{}` <- `{}()` → 插 null 守卫",
+            "L{} `{}` <- {} → 插 null 守卫",
             line_of(src, c.stmt_end),
             c.name,
-            c.callee
+            src_desc
         ));
         edits.push(Edit {
             start: c.stmt_end,
             end: c.stmt_end,
             text: format!(
-                "\n{indent}if ({n} == null) throw new Error(\"[{c}] {n} 返回空\");",
+                "\n{indent}if ({n} == null) throw new Error(\"[{c}] {n} 为空，后续会直接解引用\");",
                 n = c.name,
-                c = c.callee
+                c = if c.opt_chain {
+                    "optional-chain"
+                } else {
+                    c.callee.as_str()
+                }
             ),
         });
         rep.null_guard += 1;
@@ -504,7 +548,9 @@ mod tests {
         assert_eq!(rep.null_guard, 1);
         let fixed = apply(src, edits);
         assert!(
-            fixed.contains("if (resp == null) throw new Error(\"[golang] resp 返回空\");"),
+            fixed.contains(
+                "if (resp == null) throw new Error(\"[golang] resp 为空，后续会直接解引用\");"
+            ),
             "{fixed}"
         );
         // 幂等：守卫本身构成"容忍 null"的用法

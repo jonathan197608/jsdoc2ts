@@ -28,6 +28,11 @@
 
 ### Fixed
 
+- **可选链绑定的 null 守卫**。`let x = a?.[k]?.split(",")` 之后 `x[0]` / `x.toString()` 这类解引用，
+  链上缺环时抛的是 `TypeError: Cannot read properties of undefined`。原先的守卫只覆盖
+  "`@returns` 声明了空值臂的本仓调用结果"，可选链不算，于是这类位置在 `tsc` 里报 TS18048、
+  生产里靠 `TypeError` 兜底。现在可选链绑定也进候选：只在"解引用早于任何容忍证据"时插守卫，
+  且跳过后被重新赋值的变量（`x = 5` 那类兜底会让守卫凭空抛错）。语料 tsc 144 → 140。
 - **两条 return 分支的键集不同，合并成全必填**：`@returns {*}` 走证据推断时，`return {data}` 与
   `return {success, message}` 这类多形态返回被 join 成"键并集 + 全必填"，于是每条分支都撞自己的
   `@returns`（TS2739）。改为各自独有的键标可选 `[k]`，共有键仍必填——这是多形态返回的如实形状。
