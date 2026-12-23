@@ -253,12 +253,18 @@ impl<'a> Visit<'a> for FixScan {
         walk::walk_assignment_expression(self, it);
     }
 
+    /// `x?.y` 只对**这一处**访问容错，不构成"x 已被判空"的证据。
+    ///
+    /// 早先这里把它标成 `Tolerant`，于是 `if (resp?.err_msg) … else if (!resp.phone_access)`
+    /// 里那个 `?.` 把整个 `resp` 判成"已容忍"，else 分支上真实的解引用就漏插守卫了
+    /// （语料 `routes/69` 等）。`?.` 命中时走的是"值缺失"，不是"提前退出"，
+    /// 后面的解引用一样会崩。真值判断 / `!x` / `x == null` 才提供保护，
+    /// 它们由 `visit_if_statement` / `visit_unary_expression` / `visit_binary_expression` 标记。
+    ///
+    /// `a.b?.c` 里 `?.` 保护的是 `a.b`，取 `a.b` 这一步仍要求 `a` 非空，
+    /// 所以这里既不算 tolerant、也不算 deref（`a` 本就没被直接解引用）。
     fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
-        if it.optional() {
-            // `x?.y`：只容忍 `?.` 的**直接左值**。`a.b?.c` 里 `?.` 保护的是 `a.b`，
-            // 取 `a.b` 这一步仍要求 `a` 非空——把整条链的根都标成 tolerant 会漏掉真解引用。
-            self.mark_ident_at(it.object(), it.span().start, Slot::Tolerant);
-        } else {
+        if !it.optional() {
             // `x.y` / `x[k]`：null 到根这里必抛
             let mut root = it.object();
             while let Some(m) = root.as_member_expression() {
@@ -547,6 +553,15 @@ mod tests {
         let non_nullable =
             "async function go() {\n  const resp = await load(1);\n  return resp.code;\n}\n";
         assert_eq!(plan(non_nullable, &names(&["golang"])).1.null_guard, 0);
+    }
+
+    #[test]
+    fn optional_chain_does_not_excuse_else_branch_deref() {
+        // `resp?.err_msg` 只对那一处访问容错，不构成"resp 已判空"的证据：
+        // else 分支的 `resp.phone_access` 在 null 时一样会崩，必须插守卫。
+        let src = "async function go() {\n  const resp = await golang(\"x\", {});\n  if (resp?.err_msg) {\n    return 1;\n  } else if (!resp.phone_access) {\n    return 2;\n  }\n  return 3;\n}\n";
+        let (_, rep) = plan(src, &names(&["golang"]));
+        assert_eq!(rep.null_guard, 1, "else 分支的解引用不能被 `?.` 豁免");
     }
 
     #[test]
