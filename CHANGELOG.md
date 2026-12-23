@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
 ### Added
 
 - **表达式级 JSDoc cast 投影**：`return /** @type {X} */ (resp)` → `return (resp as unknown as X)`。
