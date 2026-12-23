@@ -603,6 +603,25 @@ impl<'b> Visit<'b> for EmptyInitScan<'_> {
         }
         walk::walk_variable_declaration(self, it);
     }
+
+    /// 对象字面量里的空值同样会被定成 `never[]` / `{}`：
+    /// `const r = { list: [], info: {} }` 之后 `r.list = rows` 就是 TS2322。
+    /// 属性值位置可以用 `as` 消解，语义不变（空数组/空对象本来就是任意元素）。
+    fn visit_object_property(&mut self, it: &ObjectProperty<'b>) {
+        if matches!(it.kind, PropertyKind::Init) {
+            match &it.value {
+                Expression::ArrayExpression(a) if a.elements.is_empty() => {
+                    self.out.push((a.span.end, " as any[]".to_string()));
+                }
+                Expression::ObjectExpression(o) if o.properties.is_empty() => {
+                    self.out
+                        .push((o.span.end, " as Record<string, any>".to_string()));
+                }
+                _ => {}
+            }
+        }
+        walk::walk_object_property(self, it);
+    }
 }
 
 /// `from "AliasA"` 的字面量跨度与内容。
@@ -2370,6 +2389,29 @@ mod tests {
         assert!(marks.contains(&": Record<string, any>"));
         assert!(marks.contains(&": any[]"));
         assert_eq!(out.len(), 3, "const x = null 不动: {marks:?}");
+    }
+
+    #[test]
+    fn empty_init_in_object_literal_gets_cast() {
+        let program =
+            parse_js("const r = { list: [], info: {}, keep: [1] }; let o = { nested: { a: [] } };");
+        let mut out = Vec::new();
+        EmptyInitScan { out: &mut out }.visit_program(program);
+        let marks: Vec<&str> = out.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(
+            marks.iter().filter(|m| **m == " as any[]").count(),
+            2,
+            "{marks:?}"
+        );
+        assert_eq!(
+            marks
+                .iter()
+                .filter(|m| **m == " as Record<string, any>")
+                .count(),
+            1,
+            "{marks:?}"
+        );
+        assert_eq!(out.len(), 3, "非空数组不动: {marks:?}");
     }
 
     #[test]

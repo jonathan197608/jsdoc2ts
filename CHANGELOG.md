@@ -21,6 +21,11 @@
 
 ### Fixed
 
+- **对象字面量里的空值会锁死成 `never[]` / `{}`**：`EmptyInitScan`（R48′）原先只认
+  `let x = []` 这类独立声明，`const r = { list: [], info: {} }` 里的字面量逃过一劫，
+  之后 `r.list = rows` 就是 TS2322「`any[]` 不能赋给 `never[]`」。现在按 `PropertyKind::Init`
+  在同一趟扫描里补 ` as any[]` / ` as Record<string, any>`，位置在属性值末尾，语义不变。
+  语料 tsc 187 → 182（TS2322 -4、TS2339 -1）。只动空字面量，非空数组/对象不碰。
 - **`Object.entries/values/keys(<any>)` 的元素会被推成 `{}`**：`x` 是 `any` 时 TS 选
   `entries<T>(o: {[s: string]: T})` 这个重载，`any` 让 `T` 退化成 `{}`，于是
   `for (const [k, v] of Object.entries(x)) v.trim()` 报 TS2339「Property 'trim' does not exist on
