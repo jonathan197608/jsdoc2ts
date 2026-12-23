@@ -729,7 +729,7 @@ fn scan_widen(body: &[Statement<'_>]) -> Vec<(u32, String)> {
         return Vec::new();
     }
     let mut used = UsedScan {
-        assigned: std::collections::BTreeSet::new(),
+        assigned_keys: std::collections::BTreeMap::new(),
         computed: std::collections::BTreeSet::new(),
         deep: true,
     };
@@ -737,8 +737,16 @@ fn scan_widen(body: &[Statement<'_>]) -> Vec<(u32, String)> {
         used.visit_statement(s);
     }
     let mut out = Vec::new();
-    for (name, at) in decls.out {
-        if used.assigned.contains(&name) || used.computed.contains(&name) {
+    for (name, at, lits) in decls.out {
+        // 动态索引一定需要开放键位；静态写入只在**字面量没有的键**上才需要：
+        // `r.a = 2`（a 已在字面量里）由字面量形状自己接受，压成 Record 反而会把
+        // 已知形状丢掉，让 `return r` 撞上 `@returns` 里的具体形状（TS2739/TS2740）。
+        let new_key = used
+            .assigned_keys
+            .get(&name)
+            .map(|ks| ks.iter().any(|k| !lits.contains(k)))
+            .unwrap_or(false);
+        if new_key || used.computed.contains(&name) {
             out.push((at, ": Record<string, any>".to_string()));
         }
     }
@@ -756,14 +764,22 @@ fn scan_widen_program(program: &Program<'_>) -> Vec<(u32, String)> {
         return Vec::new();
     }
     let mut used = UsedScan {
-        assigned: std::collections::BTreeSet::new(),
+        assigned_keys: std::collections::BTreeMap::new(),
         computed: std::collections::BTreeSet::new(),
         deep: true,
     };
     used.visit_program(program);
     let mut out = Vec::new();
-    for (name, at) in decls.out {
-        if used.assigned.contains(&name) || used.computed.contains(&name) {
+    for (name, at, lits) in decls.out {
+        // 动态索引一定需要开放键位；静态写入只在**字面量没有的键**上才需要：
+        // `r.a = 2`（a 已在字面量里）由字面量形状自己接受，压成 Record 反而会把
+        // 已知形状丢掉，让 `return r` 撞上 `@returns` 里的具体形状（TS2739/TS2740）。
+        let new_key = used
+            .assigned_keys
+            .get(&name)
+            .map(|ks| ks.iter().any(|k| !lits.contains(k)))
+            .unwrap_or(false);
+        if new_key || used.computed.contains(&name) {
             out.push((at, ": Record<string, any>".to_string()));
         }
     }
@@ -771,8 +787,28 @@ fn scan_widen_program(program: &Program<'_>) -> Vec<(u32, String)> {
 }
 
 /// 候选：函数体顶层、`const/let/var NAME = {…}` 的非空对象字面量。
+/// 同时记下字面量的静态键集合：只在这些键上复写不需要开放键位。
 struct DeclScan {
-    out: Vec<(String, u32)>,
+    out: Vec<(String, u32, std::collections::BTreeSet<String>)>,
+}
+
+/// 对象字面量的静态键（`{ a: 1, "b": 2, 3: x }`；computed 键跳过）。
+fn literal_keys(o: &ObjectExpression<'_>) -> std::collections::BTreeSet<String> {
+    let mut keys = std::collections::BTreeSet::new();
+    for p in &o.properties {
+        if let ObjectPropertyKind::ObjectProperty(op) = p {
+            let key = match &op.key {
+                PropertyKey::StaticIdentifier(i) => Some(i.name.as_str().to_string()),
+                PropertyKey::StringLiteral(s) => Some(s.value.as_str().unwrap_or("?").to_string()),
+                PropertyKey::NumericLiteral(n) => Some(n.value.to_string()),
+                _ => None,
+            };
+            if let Some(k) = key {
+                keys.insert(k);
+            }
+        }
+    }
+    keys
 }
 
 impl<'a> Visit<'a> for DeclScan {
@@ -786,7 +822,8 @@ impl<'a> Visit<'a> for DeclScan {
                 (&it.id, &it.init)
             {
                 if !o.properties.is_empty() {
-                    self.out.push((bi.name.as_str().to_string(), bi.span.end));
+                    self.out
+                        .push((bi.name.as_str().to_string(), bi.span.end, literal_keys(o)));
                 }
             }
         }
@@ -794,9 +831,11 @@ impl<'a> Visit<'a> for DeclScan {
     }
 }
 
-/// 谁被 `x.k = …` 写过，谁被 `x[expr]` 动态取过。
+/// 谁被 `x.k = …` 写过哪些静态键，谁被 `x[expr]` 动态取过。
 struct UsedScan {
-    assigned: std::collections::BTreeSet<String>,
+    /// 名字 → 被写过的静态键。只在字面量**已有**的键上复写，不需要开放键位：
+    /// 字面量推断出的形状本来就能接受这些写入。
+    assigned_keys: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     computed: std::collections::BTreeSet<String>,
     /// 是否下钻嵌套函数。**必须为 true**：`const MAP = {…}` 在顶层（或外层函数）声明、
     /// 被内层函数 `MAP[k]` 取用，是语料里最常见的形状（`EOP019_CERT_TYPE_MAP`）。
@@ -828,7 +867,14 @@ impl<'a> Visit<'a> for UsedScan {
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
         if let Some(m) = it.left.as_member_expression() {
             if let Some(n) = ident_name(m.object()) {
-                self.assigned.insert(n);
+                if !m.is_computed() {
+                    if let Some(k) = m.static_property_name() {
+                        self.assigned_keys
+                            .entry(n)
+                            .or_default()
+                            .insert(k.as_str().unwrap_or("?").to_string());
+                    }
+                }
             }
         }
         walk::walk_assignment_expression(self, it);
@@ -837,7 +883,14 @@ impl<'a> Visit<'a> for UsedScan {
     fn visit_update_expression(&mut self, it: &UpdateExpression<'a>) {
         if let Some(m) = it.argument.as_member_expression() {
             if let Some(n) = ident_name(m.object()) {
-                self.assigned.insert(n);
+                if !m.is_computed() {
+                    if let Some(k) = m.static_property_name() {
+                        self.assigned_keys
+                            .entry(n)
+                            .or_default()
+                            .insert(k.as_str().unwrap_or("?").to_string());
+                    }
+                }
             }
         }
         walk::walk_update_expression(self, it);
@@ -2174,6 +2227,22 @@ mod tests {
     fn untouched_object_literal_is_not_widened() {
         let program = parse_js("const r = { code: 1 }; f(r.code);");
         assert!(scan_widen(&program.body).is_empty());
+    }
+
+    #[test]
+    fn literal_key_write_keeps_literal_shape() {
+        // 只在字面量已有的键上复写：字面量形状自己就接受，压成 Record 会丢掉
+        // 已知形状，让 `return r` 撞上 `@returns` 的具体形状（TS2739/TS2740）。
+        let program = parse_js("const r = { a: 1 }; r.a = 2;");
+        assert!(scan_widen(&program.body).is_empty());
+    }
+
+    #[test]
+    fn unknown_key_write_is_still_widened() {
+        let program = parse_js("const r = { a: 1 }; r.b = 2;");
+        let got = scan_widen(&program.body);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].1.contains("Record<string, any>"));
     }
 
     #[test]
